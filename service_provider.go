@@ -249,6 +249,12 @@ type ServiceProvider struct {
 	// to verify signatures.
 	SignatureVerifier SignatureVerifier
 
+	// SkipIssuerCheck, if true, accepts a Response, ArtifactResponse or
+	// LogoutResponse whose Issuer does not match IDPMetadata.EntityID.
+	// Amboss fork: some IdPs (e.g. OpenAthens) send an Issuer that differs
+	// from the entityID in their metadata. The assertion Issuer is still checked.
+	SkipIssuerCheck bool
+
 	// SignatureMethod, if non-empty, authentication requests will be signed.
 	//
 	// The method specified here must be consistent with the type of Key.
@@ -1508,7 +1514,7 @@ func (sp *ServiceProvider) parseArtifactResponse(artifactResponseEl *etree.Eleme
 			retErr.PrivateErr = err
 			return nil, retErr
 		}
-		if artifactResponse.Issuer != nil && artifactResponse.Issuer.Value != sp.IDPMetadata.EntityID {
+		if !sp.SkipIssuerCheck && artifactResponse.Issuer != nil && artifactResponse.Issuer.Value != sp.IDPMetadata.EntityID {
 			retErr.PrivateErr = classify(fmt.Errorf("response Issuer does not match the IDP metadata (expected %q)", sp.IDPMetadata.EntityID), ErrIssuerMismatch)
 			return nil, retErr
 		}
@@ -1739,7 +1745,7 @@ func (sp *ServiceProvider) parseReceivedResponse(responseEl, receivedEl *etree.E
 		if err := checkIssueInstant("response IssueInstant", response.IssueInstant, now); err != nil {
 			return nil, err
 		}
-		if response.Issuer != nil && response.Issuer.Value != sp.IDPMetadata.EntityID {
+		if !sp.SkipIssuerCheck && response.Issuer != nil && response.Issuer.Value != sp.IDPMetadata.EntityID {
 			return nil, classify(fmt.Errorf("response Issuer does not match the IDP metadata (expected %q)", sp.IDPMetadata.EntityID), ErrIssuerMismatch)
 		}
 		if response.Status.StatusCode.Value != StatusSuccess {
@@ -3502,7 +3508,7 @@ func (sp *ServiceProvider) validateLogoutResponse(resp *LogoutResponse) error {
 	if err := checkIssueInstant("issueInstant", resp.IssueInstant, now); err != nil {
 		return err
 	}
-	if resp.Issuer == nil || resp.Issuer.Value != sp.IDPMetadata.EntityID {
+	if !sp.SkipIssuerCheck && (resp.Issuer == nil || resp.Issuer.Value != sp.IDPMetadata.EntityID) {
 		return classify(fmt.Errorf("issuer does not match the IDP metadata (expected %q)", sp.IDPMetadata.EntityID), ErrIssuerMismatch)
 	}
 	if resp.Status.StatusCode.Value != StatusSuccess {
