@@ -244,7 +244,7 @@ const logoutStateCookieName = "saml_idp_logout"
 // the participants of the session, one at a time.
 type logoutState struct {
 	// Expires is when the logout is abandoned.
-	Expires time.Time `json:"exp"`
+	Expires time.Time `json:"exp,omitzero"`
 
 	// Pending are the participants still to be sent a LogoutRequest.
 	Pending []pendingParticipant `json:"pending,omitempty"`
@@ -1054,7 +1054,8 @@ const logoutStateSignaturePrefix = "saml-idp-logout-state\x00"
 const logoutStateEncryptedPrefix = "e~"
 
 // logoutStateEncryptionVersion is the first byte of an encrypted logout
-// state: the format, AES-256-GCM over the deflated JSON state.
+// state: the format, AES-256-GCM over the JSON state, deflated in one or two
+// parts (see encodeLogoutState).
 const logoutStateEncryptionVersion = 1
 
 // logoutStateEncryptionContext is the start of the additional data
@@ -1148,6 +1149,35 @@ func (idp *IdentityProvider) logoutStateSigner() (crypto.Signer, error) {
 // does, while searching chains of at most 32 earlier candidates, not 4096.
 const logoutStateDeflateLevel = 5
 
+// deflateLogoutState returns state as JSON, deflated.
+//
+// The state is deflated because the participants' entity IDs and NameIDs (or
+// the markup of their EncryptedIDs) repeat a lot, and browsers drop cookies
+// over about 4 KB, so the level is not flate.BestSpeed, which leaves room for
+// fewer participants. Nor is it a higher one: the state holds text of the
+// initiator's choice (the ID of its LogoutRequest), its size is only known,
+// and checked, once it is deflated, and at the higher levels the match search
+// for some text takes a thousand times as long as for ordinary text (see
+// redirectDeflateLevel).
+func deflateLogoutState(state *logoutState) ([]byte, error) {
+	payload, err := json.Marshal(state)
+	if err != nil {
+		return nil, err
+	}
+	var compressed bytes.Buffer
+	fw, err := flate.NewWriter(&compressed, logoutStateDeflateLevel)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := fw.Write(payload); err != nil {
+		return nil, err
+	}
+	if err := fw.Close(); err != nil {
+		return nil, err
+	}
+	return compressed.Bytes(), nil
+}
+
 // encodeLogoutState serializes state, encrypts it if LogoutStateKey is set,
 // and signs it with the IdP's key.
 func (idp *IdentityProvider) encodeLogoutState(state *logoutState) (string, error) {
@@ -1155,32 +1185,38 @@ func (idp *IdentityProvider) encodeLogoutState(state *logoutState) (string, erro
 	if err != nil {
 		return "", err
 	}
-	payload, err := json.Marshal(state)
-	if err != nil {
-		return "", err
-	}
-	// The state is deflated: the participants' entity IDs and NameIDs (or
-	// the markup of their EncryptedIDs) repeat a lot, and browsers drop
-	// cookies over about 4 KB, so the level is not flate.BestSpeed, which
-	// leaves room for fewer participants. Nor is it a higher one: the state
-	// holds text of the initiator's choice (the ID of its LogoutRequest),
-	// its size is only known, and checked, once it is deflated, and at the
-	// higher levels the match search for some text takes a thousand times
-	// as long as for ordinary text (see redirectDeflateLevel).
-	var compressed bytes.Buffer
-	fw, err := flate.NewWriter(&compressed, logoutStateDeflateLevel)
-	if err != nil {
-		return "", err
-	}
-	if _, err := fw.Write(payload); err != nil {
-		return "", err
-	}
-	if err := fw.Close(); err != nil {
-		return "", err
-	}
-	encoded := logoutStateDeflatedPrefix + base64.RawURLEncoding.EncodeToString(compressed.Bytes())
-	if idp.LogoutStateKey != nil {
-		sealed, err := idp.sealLogoutState(compressed.Bytes())
+	var encoded string
+	if idp.LogoutStateKey == nil {
+		compressed, err := deflateLogoutState(state)
+		if err != nil {
+			return "", err
+		}
+		encoded = logoutStateDeflatedPrefix + base64.RawURLEncoding.EncodeToString(compressed)
+	} else {
+		// Encryption hides what the state holds but not how long it is, and
+		// the cookie is sent to the initiator, which chose its request's ID
+		// and RelayState. Deflated together with the NameIDs of the other
+		// participants, these would make the state shorter when they repeat
+		// a part of one, and so let the initiator guess it. The participants
+		// are therefore deflated on their own, and the rest in a second
+		// DEFLATE stream that follows the first.
+		participants := &logoutState{
+			Pending: state.Pending,
+			Current: state.Current,
+			Failed:  state.Failed,
+			Dropped: state.Dropped,
+		}
+		rest := *state
+		rest.Pending, rest.Current, rest.Failed, rest.Dropped = nil, nil, nil, 0
+		compressed, err := deflateLogoutState(participants)
+		if err != nil {
+			return "", err
+		}
+		compressedRest, err := deflateLogoutState(&rest)
+		if err != nil {
+			return "", err
+		}
+		sealed, err := idp.sealLogoutState(append(compressed, compressedRest...))
 		if err != nil {
 			return "", err
 		}
@@ -1192,6 +1228,28 @@ func (idp *IdentityProvider) encodeLogoutState(state *logoutState) (string, erro
 		return "", err
 	}
 	return encoded + "." + base64.RawURLEncoding.EncodeToString(signature), nil
+}
+
+// inflateLogoutState reads into state the DEFLATE streams that make up data,
+// each of them the JSON of a part of the state: two if it was encrypted (see
+// encodeLogoutState), or one if it was not, or was written before the
+// encrypted state was split.
+func inflateLogoutState(data []byte, state *logoutState) error {
+	// A bytes.Reader is an io.ByteReader, so flate reads no further than the
+	// end of each stream.
+	r := bytes.NewReader(data)
+	for {
+		payload, err := io.ReadAll(&saferFlateReader{r: flate.NewReader(r), limit: logoutStateUncompressLimit})
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(payload, state); err != nil {
+			return err
+		}
+		if r.Len() == 0 {
+			return nil
+		}
+	}
 }
 
 // decodeLogoutState checks the signature of value, made by encodeLogoutState,
@@ -1243,15 +1301,13 @@ func (idp *IdentityProvider) decodeLogoutState(value string) (*logoutState, erro
 			return nil, fmt.Errorf("malformed logout state: %w", err)
 		}
 	}
-	if deflated {
+	state := &logoutState{}
+	if !deflated {
 		// A state written before the state was deflated has no prefix.
-		inflated := &saferFlateReader{r: flate.NewReader(bytes.NewReader(payload)), limit: logoutStateUncompressLimit}
-		if payload, err = io.ReadAll(inflated); err != nil {
+		if err := json.Unmarshal(payload, state); err != nil {
 			return nil, fmt.Errorf("malformed logout state: %w", err)
 		}
-	}
-	state := &logoutState{}
-	if err := json.Unmarshal(payload, state); err != nil {
+	} else if err := inflateLogoutState(payload, state); err != nil {
 		return nil, fmt.Errorf("malformed logout state: %w", err)
 	}
 	if !idp.now().Before(state.Expires) {
