@@ -1348,8 +1348,10 @@ type Assertion struct {
 //
 // It panics if the assertion cannot be canonicalized, which happens when an
 // element supplied as an *etree.Element (such as Signature, Subject.BaseID
-// or an EncryptedID) uses a namespace prefix that it does not declare. Use
-// CanonicalElement to get an error instead.
+// or an EncryptedID), or the XML of an AttributeValue, uses a namespace
+// prefix that it does not declare. An AttributeValue that a ServiceProvider
+// parsed from a Response can hold such XML. Use CanonicalElement to get an
+// error instead.
 func (a *Assertion) Element() *etree.Element {
 	el, err := a.CanonicalElement()
 	if err != nil {

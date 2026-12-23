@@ -1924,6 +1924,10 @@ const canonicalizerPrefixList = ""
 // §8.3.9): Assertion.Subject.NameID is then nil and
 // Assertion.Subject.EncryptedID is set. The NameID keeps the format it was
 // issued with. Without a certificate, the NameID is issued as it is.
+//
+// An Assertion that cannot be canonicalized is not issued: MakeAssertionEl
+// returns the error of Assertion.CanonicalElement. That is the case when the
+// XML of an attribute value uses a namespace prefix that nothing declares.
 func (req *IdpAuthnRequest) MakeAssertionEl() error {
 	if req.Assertion == nil {
 		return errors.New("the request has no assertion: call MakeAssertion first")
@@ -1936,16 +1940,25 @@ func (req *IdpAuthnRequest) MakeAssertionEl() error {
 		return err
 	}
 
+	// Serialize with CanonicalElement, not Element, which panics: attribute
+	// values passed on from a ServiceProvider may not be canonicalizable.
 	var signedAssertionEl *etree.Element
 	if req.IDP == nil || req.IDP.ResponseSigning != SignResponseOnly || req.wantAssertionsSigned() {
-		signedAssertionEl, err = signingContext.SignEnveloped(req.Assertion.Element())
+		assertionEl, err := req.Assertion.CanonicalElement()
+		if err != nil {
+			return err
+		}
+		signedAssertionEl, err = signingContext.SignEnveloped(assertionEl)
 		if err != nil {
 			return err
 		}
 		sigEl := signedAssertionEl.Child[len(signedAssertionEl.Child)-1]
 		req.Assertion.Signature = sigEl.(*etree.Element)
 	}
-	signedAssertionEl = req.Assertion.Element()
+	signedAssertionEl, err = req.Assertion.CanonicalElement()
+	if err != nil {
+		return err
+	}
 
 	certBuf, methods, err := encryptionKey(req.SPSSODescriptor.KeyDescriptors)
 	if errors.Is(err, os.ErrNotExist) {
