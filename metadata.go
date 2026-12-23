@@ -62,20 +62,20 @@ type EntitiesDescriptor struct {
 // MarshalXML implements xml.Marshaler
 func (m EntitiesDescriptor) MarshalXML(e *xml.Encoder, _ xml.StartElement) error {
 	var validUntil *RelaxedTime
-	var cacheDuration *Duration
+	var cacheDuration *explicitDuration
 	if m.ValidUntil != nil {
 		vu := RelaxedTime(*m.ValidUntil)
 		validUntil = &vu
 	}
 	if m.CacheDuration != nil {
-		cd := Duration(*m.CacheDuration)
+		cd := explicitDuration(*m.CacheDuration)
 		cacheDuration = &cd
 	}
 	type Alias EntitiesDescriptor
 	aux := &struct {
-		ValidUntil    *RelaxedTime     `xml:"validUntil,attr,omitempty"`
-		CacheDuration *Duration        `xml:"cacheDuration,attr,omitempty"`
-		Signature     *etreeElementXML `xml:"Signature"`
+		ValidUntil    *RelaxedTime      `xml:"validUntil,attr,omitempty"`
+		CacheDuration *explicitDuration `xml:"cacheDuration,attr,omitempty"`
+		Signature     *etreeElementXML  `xml:"Signature"`
 		*Alias
 	}{
 		ValidUntil:    validUntil,
