@@ -214,7 +214,12 @@ type ServiceProvider struct {
 	MetadataOmitValidUntil bool
 
 	// ForceAuthn allows you to force re-authentication of users even if the user
-	// has a SSO session at the IdP.
+	// has a SSO session at the IdP. All it does is set ForceAuthn in the
+	// AuthnRequest: the IdP may ignore it, and it can be deleted from an
+	// unsigned request while the browser carries it. ParseResponse does not
+	// check when the user was authenticated. To enforce it, check the
+	// AuthnInstant of the assertion's AuthnStatements, as samlsp.Middleware
+	// does.
 	ForceAuthn *bool
 
 	// RequestedAuthnContext allow you to specify the requested authentication

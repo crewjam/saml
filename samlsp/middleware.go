@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/beevik/etree"
 
 	"github.com/crewjam/saml"
+	"github.com/crewjam/saml/internal/timelimit"
 )
 
 // Middleware implements middleware than allows a web application
@@ -164,6 +167,14 @@ func (m *Middleware) ServeMetadata(w http.ResponseWriter, _ *http.Request) {
 }
 
 // ServeACS handles requests for the SAML ACS endpoint.
+//
+// When ServiceProvider.ForceAuthn is set, an assertion is refused, with an
+// error matching ErrAuthnTooOld, if its AuthnInstant lies further back than
+// a request can have been tracked for, plus the clock skew: the IdP then
+// answered from an authentication it did not make for this login. A
+// CookieRequestTracker tracks a request for its MaxAge; any other
+// RequestTracker is taken to track it for DefaultTrackedRequestMaxAge. The
+// same limit applies to IdP-initiated logins.
 func (m *Middleware) ServeACS(w http.ResponseWriter, r *http.Request) {
 	err := r.ParseForm()
 	if err != nil {
@@ -187,12 +198,80 @@ func (m *Middleware) ServeACS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := m.checkForcedAuthn(assertion); err != nil {
+		m.OnError(w, r, err)
+		return
+	}
+
 	if handlerErr := m.AssertionHandler.HandleAssertion(assertion); handlerErr != nil {
 		m.OnError(w, r, handlerErr)
 		return
 	}
 
 	m.CreateSessionFromAssertion(w, r, assertion, m.ServiceProvider.DefaultRedirectURI)
+}
+
+// ErrAuthnTooOld is what ServeACS passes to OnError, wrapped in a
+// *saml.InvalidResponseError, when the AuthnInstant of an assertion is older
+// than ServiceProvider.ForceAuthn permits.
+var ErrAuthnTooOld = errors.New("samlsp: the user was authenticated too long ago")
+
+// checkForcedAuthn returns an error matching ErrAuthnTooOld if
+// ServiceProvider.ForceAuthn is set and the authentication behind assertion
+// is older than any request that can still be pending.
+//
+// ForceAuthn is a request to the IdP to authenticate the user again
+// (saml-core §3.4.1), and no more: the IdP may not honour it, an unsigned
+// AuthnRequest can lose it on its way through the browser, and an
+// unsolicited response was not asked for by any request. When the IdP
+// really authenticated the user is the AuthnInstant of the AuthnStatement
+// (§2.7.2). Since a request is tracked for no longer than
+// trackedRequestLifetime, an authentication made to answer it cannot be
+// older than that, give or take the clock skew.
+func (m *Middleware) checkForcedAuthn(assertion *saml.Assertion) error {
+	if m.ServiceProvider.ForceAuthn == nil || !*m.ServiceProvider.ForceAuthn {
+		return nil
+	}
+	now := clockNow(m.ServiceProvider.Clock)
+	skew := timelimit.SPClockSkew(&m.ServiceProvider)
+	if err := checkAuthnAge(assertion, m.trackedRequestLifetime(), skew, now); err != nil {
+		return &saml.InvalidResponseError{PrivateErr: err, Now: now}
+	}
+	return nil
+}
+
+// checkAuthnAge returns an error if a has no AuthnStatement, or if one of
+// them is, at now, older than maxAge plus skew.
+func checkAuthnAge(a *saml.Assertion, maxAge, skew time.Duration, now time.Time) error {
+	if len(a.AuthnStatements) == 0 {
+		return fmt.Errorf("%w: the assertion has no AuthnStatement", ErrAuthnTooOld)
+	}
+	oldest := now.Add(-maxAge - skew)
+	for _, s := range a.AuthnStatements {
+		if s.AuthnInstant.Before(oldest) {
+			return fmt.Errorf("%w: AuthnInstant %s is more than %s before %s, and ForceAuthn is set", ErrAuthnTooOld,
+				s.AuthnInstant.Format(time.RFC3339), maxAge, now.Format(time.RFC3339))
+		}
+	}
+	return nil
+}
+
+// trackedRequestLifetime returns how long RequestTracker keeps a request
+// pending: MaxAge if it is a CookieRequestTracker, and
+// DefaultTrackedRequestMaxAge for any other RequestTracker, which has no way
+// of telling.
+func (m *Middleware) trackedRequestLifetime() time.Duration {
+	switch tracker := m.RequestTracker.(type) {
+	case CookieRequestTracker:
+		if tracker.MaxAge > 0 {
+			return tracker.MaxAge
+		}
+	case *CookieRequestTracker:
+		if tracker != nil && tracker.MaxAge > 0 {
+			return tracker.MaxAge
+		}
+	}
+	return DefaultTrackedRequestMaxAge
 }
 
 // errSessionProviderReturnedNil is passed to OnError when a SessionProvider
