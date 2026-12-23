@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/crewjam/saml"
@@ -252,6 +253,22 @@ func (v metadataValidity) applyTo(entity *saml.EntityDescriptor) {
 // defaultHTTPClient times out after two minutes, and connects only to
 // public addresses (see package pkg/safehttp).
 var defaultHTTPClient = safehttp.Client(2*time.Minute, nil)
+
+// HasDotSegment reports whether identifier has a segment "." or ".." when
+// it is split at "/" and "\". Such an identifier does not stay in one
+// segment of a URL's path by being percent-encoded: many servers decode
+// the path first and remove dot segments afterwards (RFC 3986 §5.2.4), and
+// so read the URL as the name of a document outside the directory the
+// identifier was appended to.
+func HasDotSegment(identifier string) bool {
+	isSeparator := func(r rune) bool { return r == '/' || r == '\\' }
+	for _, segment := range strings.FieldsFunc(identifier, isSeparator) {
+		if segment == "." || segment == ".." {
+			return true
+		}
+	}
+	return false
+}
 
 // Fetch returns the body of a GET of metadataURL, refusing a response that
 // is not 2xx or is larger than limit bytes (a *TooLargeError). If

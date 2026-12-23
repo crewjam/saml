@@ -57,6 +57,30 @@ func TestEntities(t *testing.T) {
 	}
 }
 
+func TestHasDotSegment(t *testing.T) {
+	for _, tc := range []struct {
+		identifier string
+		want       bool
+	}{
+		{"https://sp.example.com/saml/metadata", false},
+		{"urn:mace:example.com:sp", false},
+		{"https://sp.example.com/.well-known/saml", false},
+		{"https://sp.example.com/..saml./...", false},
+		{"https://sp.example.com/../../uploads/sp.xml", true},
+		{"https://sp.example.com/saml/..", true},
+		{"https://sp.example.com/./saml", true},
+		{`https://sp.example.com\..\..\uploads\sp.xml`, true},
+		{"../sp.xml", true},
+		{`..\sp.xml`, true},
+		{"..", true},
+		{".", true},
+	} {
+		if got := HasDotSegment(tc.identifier); got != tc.want {
+			t.Errorf("HasDotSegment(%q) = %v, want %v", tc.identifier, got, tc.want)
+		}
+	}
+}
+
 func TestValidityRoles(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	soon := now.Add(time.Minute)

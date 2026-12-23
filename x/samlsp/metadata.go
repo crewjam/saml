@@ -334,8 +334,16 @@ func RemoteMetadata(metadataURL string, opts ...MetadataOption) MetadataFunc {
 // whole aggregate. It caches, refreshes and checks like RemoteMetadata, and
 // takes the same options. Their responses are signed: pass
 // WithMetadataSigners with the federation's certificate. The entity is
-// pinned to entityID, and signed responses must have a validUntil.
+// pinned to entityID, and signed responses must have a validUntil. The
+// MetadataFunc for an entityID with a path segment "." or ".." fetches
+// nothing and returns an error: a server that decodes the path before it
+// resolves dot segments would read such an entityID as the name of a
+// document outside baseURL/entities.
 func MDQMetadata(baseURL, entityID string, opts ...MetadataOption) MetadataFunc {
+	if samlmd.HasDotSegment(entityID) {
+		err := fmt.Errorf("samlsp: MDQMetadata cannot ask for entity %q, which has a path segment \".\" or \"..\"", entityID)
+		return func(context.Context) (*saml.EntityDescriptor, error) { return nil, err }
+	}
 	u := strings.TrimSuffix(baseURL, "/") + "/entities/" + url.PathEscape(entityID)
 	o := newMetadataOptions(append(slices.Clip(opts), WithIdentityProviderEntityID(entityID)))
 	o.accept = "application/samlmetadata+xml"
