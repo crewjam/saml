@@ -433,6 +433,12 @@ type IdentityProvider struct {
 	// MatchesSession matches no session; the SessionInvalidator must
 	// interpret the BaseID itself. If false, such a request is refused with
 	// an error matching ErrUnsupported.
+	//
+	// This does not combine with a SessionProvider that implements
+	// SessionParticipantTracker: the participants of the sessions a BaseID
+	// names cannot be found, neither to check the sender against nor to
+	// propagate the logout to, so ServeSLO then ends no session for such a
+	// request and answers it with StatusResponder.
 	AcceptLogoutRequestBaseID bool
 
 	// EncryptLogoutNameID, if true, makes the LogoutRequests the IdP sends

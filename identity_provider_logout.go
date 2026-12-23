@@ -29,7 +29,9 @@ import (
 // SessionIndexes, its Index must be one of them. If the IdP's
 // AcceptLogoutRequestBaseID is set, the request may instead identify the
 // principal with req.Request.BaseID, leaving req.Request.NameID nil; then
-// MatchesSession matches no session. Ending no session, for
+// MatchesSession matches no session. If the SessionProvider is also a
+// SessionParticipantTracker, ServeSLO refuses such a request and does not
+// call InvalidateSession for it (see ServeSLO). Ending no session, for
 // example because the user is already logged out, is not an error.
 //
 // A LogoutRequest received with the SOAP binding (req.Binding is
@@ -611,6 +613,13 @@ func (req *IdpLogoutRequest) writePostLogoutResponse(w http.ResponseWriter, resp
 // gets, so that a service provider cannot learn from it whether a user it
 // has no session with is logged in.
 //
+// A request whose principal is a BaseID (see AcceptLogoutRequestBaseID)
+// matches no session, so neither the participants of its sessions nor
+// whether the sender is one of them can be established. If the
+// SessionProvider implements SessionParticipantTracker, such a request is
+// refused as well: InvalidateSession is not called, no session is ended,
+// and it is answered with StatusResponder.
+//
 // For a valid request, the IdP session is terminated by calling
 // InvalidateSession if the SessionProvider implements SessionInvalidator.
 // Then a signed LogoutResponse is sent to the service provider's
@@ -732,6 +741,14 @@ func (idp *IdentityProvider) invalidateSession(w http.ResponseWriter, r *http.Re
 	invalidator, ok := idp.SessionProvider.(SessionInvalidator)
 	if !ok {
 		idp.logf("cannot terminate session for logout request %s from %s: the SessionProvider does not implement SessionInvalidator",
+			req.Request.ID, req.ServiceProviderMetadata.EntityID)
+		return StatusResponder
+	}
+	if _, tracked := idp.SessionProvider.(SessionParticipantTracker); tracked && req.Request.NameID == nil {
+		// For a BaseID, MatchesSession is false for every session and the
+		// tracker reports no participants: ending the sessions anyway would
+		// bypass the participant check and leave the other participants untold.
+		idp.logf("cannot terminate session for logout request %s from %s: the principal is named by BaseID, so the participants of its sessions cannot be determined",
 			req.Request.ID, req.ServiceProviderMetadata.EntityID)
 		return StatusResponder
 	}
