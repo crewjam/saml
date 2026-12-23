@@ -513,7 +513,7 @@ func (req *IdpLogoutRequest) WriteLogoutResponse(w http.ResponseWriter, resp *Lo
 	if req.SLOEndpoint == nil {
 		return errors.New("no SingleLogoutService endpoint to send the logout response to; call Validate first")
 	}
-	signingContext, err := req.IDP.signingContext()
+	signingContext, err := req.IDP.signingContext(req.ServiceProviderMetadata)
 	if err != nil {
 		return err
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/beevik/etree"
 	dsig "github.com/russellhaering/goxmldsig"
 
+	"github.com/crewjam/saml/internal/signerutil"
 	"github.com/crewjam/saml/xmlenc"
 )
 
@@ -157,25 +158,145 @@ func (p *AlgorithmPolicy) CheckSigner(pub crypto.PublicKey, signatureMethod stri
 }
 
 // DefaultSignatureMethod returns the signature method to use with the key
-// whose public key is pub when none is configured: the one this package
-// prefers for the key or, if p does not allow that, the first with a longer
-// digest that it allows. If p allows none, it returns the preferred one,
-// which CheckSigner then refuses.
-func (p *AlgorithmPolicy) DefaultSignatureMethod(pub crypto.PublicKey) string {
+// whose public key is pub when none is configured. supported is the
+// Extensions of the metadata of the peer that will verify the signature:
+// that of its role, then that of its entity. Nil ones are ignored.
+//
+// It is the first signature method that the peer lists, in the first of
+// supported that lists any algorithm (Metadata Profile for Algorithm
+// Support §2.5), among those p allows. SHA-1 is not chosen. If there is
+// none, it is the method this package prefers for the key: SHA-256 for RSA
+// and P-256, SHA-384 for P-384 and SHA-512 for P-521; or, if p does not
+// allow that, the first with a longer digest that it allows. If p allows
+// none, it is the preferred one, which CheckSigner then refuses.
+func (p *AlgorithmPolicy) DefaultSignatureMethod(pub crypto.PublicKey, supported ...*Extensions) string {
 	preferred := defaultSignatureMethod(pub)
-	if p == nil {
-		return preferred
-	}
 	methods := []string{dsig.RSASHA256SignatureMethod, dsig.RSASHA384SignatureMethod, dsig.RSASHA512SignatureMethod}
 	if _, ok := pub.(*ecdsa.PublicKey); ok {
 		methods = []string{dsig.ECDSASHA256SignatureMethod, dsig.ECDSASHA384SignatureMethod, dsig.ECDSASHA512SignatureMethod}
 	}
+	usable := func(method string) bool { return p.CheckSigner(pub, method) == nil }
+
+	for _, ext := range supported {
+		if ext == nil || len(ext.SigningMethods) == 0 && len(ext.DigestMethods) == 0 {
+			continue
+		}
+		if len(ext.SigningMethods) == 0 {
+			// Only digests are listed: any signature method will do.
+			for _, digest := range ext.DigestMethods {
+				for _, method := range methods {
+					if signatureMethodDigests[method] == digest.Algorithm && usable(method) {
+						return method
+					}
+				}
+			}
+			break
+		}
+		for _, m := range ext.SigningMethods {
+			if slices.Contains(methods, m.Algorithm) && m.allowsKey(pub) && ext.listsDigestOf(m.Algorithm) && usable(m.Algorithm) {
+				return m.Algorithm
+			}
+		}
+		break // Those of the role take precedence over those of the entity.
+	}
+
 	for _, method := range methods[slices.Index(methods, preferred):] {
-		if p.CheckSigner(pub, method) == nil {
+		if usable(method) {
 			return method
 		}
 	}
 	return preferred
+}
+
+// publicKeySize returns the size of pub in bits, or 0 if it is not an RSA
+// or ECDSA key.
+func publicKeySize(pub crypto.PublicKey) int {
+	switch pub := pub.(type) {
+	case *rsa.PublicKey:
+		return pub.N.BitLen()
+	case *ecdsa.PublicKey:
+		return pub.Params().BitSize
+	}
+	return 0
+}
+
+// allowsKey reports whether the size of pub is within the bounds of m.
+func (m *SigningMethod) allowsKey(pub crypto.PublicKey) bool {
+	size := publicKeySize(pub)
+	return size >= m.MinKeySize && (m.MaxKeySize == 0 || size <= m.MaxKeySize)
+}
+
+// listsDigestOf reports whether e lists the digest that signatures made
+// with signatureMethod use, or no digest at all.
+func (e *Extensions) listsDigestOf(signatureMethod string) bool {
+	digest := signatureMethodDigests[signatureMethod]
+	return len(e.DigestMethods) == 0 || slices.ContainsFunc(e.DigestMethods, func(m DigestMethod) bool { return m.Algorithm == digest })
+}
+
+// DefaultSignatureMethod returns the signature method that suits Key when
+// none is configured: one that the metadata of the IDP says it supports, if
+// it says so, and that AlgorithmPolicy allows. See
+// AlgorithmPolicy.DefaultSignatureMethod. It returns "" if Key is nil or
+// cannot make XML signatures.
+func (sp *ServiceProvider) DefaultSignatureMethod() string {
+	if signerutil.IsNil(sp.Key) || publicKeySize(sp.Key.Public()) == 0 {
+		return ""
+	}
+	var supported []*Extensions
+	if sp.IDPMetadata != nil {
+		for i := range sp.IDPMetadata.IDPSSODescriptors {
+			supported = append(supported, sp.IDPMetadata.IDPSSODescriptors[i].Extensions)
+		}
+		supported = append(supported, sp.IDPMetadata.Extensions)
+	}
+	return sp.AlgorithmPolicy.DefaultSignatureMethod(sp.Key.Public(), supported...)
+}
+
+// spAlgorithmSupport returns the Extensions of metadata, that of a service
+// provider or nil, that may list the algorithms it supports.
+func spAlgorithmSupport(metadata *EntityDescriptor) []*Extensions {
+	if metadata == nil {
+		return nil
+	}
+	var supported []*Extensions
+	for i := range metadata.SPSSODescriptors {
+		supported = append(supported, metadata.SPSSODescriptors[i].Extensions)
+	}
+	return append(supported, metadata.Extensions)
+}
+
+// publish adds to extensions, which may be nil, the signature and digest
+// algorithms that p allows, in order of preference (Metadata Profile for
+// Algorithm Support §2.3 and §2.4), and returns it. SHA-1 is left out even
+// if it is accepted, so that peers do not choose it.
+func (p *AlgorithmPolicy) publish(extensions *Extensions) *Extensions {
+	if p == nil {
+		p = &AlgorithmPolicy{}
+	}
+	if extensions == nil {
+		extensions = &Extensions{}
+	}
+	for _, digest := range []xmlenc.DigestMethod{xmlenc.SHA256, xmlenc.SHA384, xmlenc.SHA512} {
+		if checkListed("", p.DigestMethods, digest.Algorithm()) == nil {
+			extensions.DigestMethods = append(extensions.DigestMethods, DigestMethod{Algorithm: digest.Algorithm()})
+		}
+	}
+	add := func(minKeySize, maxKeySize int, methods ...string) {
+		for _, method := range methods {
+			if checkListed("", p.SignatureMethods, method) == nil && checkListed("", p.DigestMethods, signatureMethodDigests[method]) == nil {
+				extensions.SigningMethods = append(extensions.SigningMethods, SigningMethod{Algorithm: method, MinKeySize: minKeySize, MaxKeySize: maxKeySize})
+			}
+		}
+	}
+	add(p.MinRSAKeySize, 0, dsig.RSASHA256SignatureMethod, dsig.RSASHA384SignatureMethod, dsig.RSASHA512SignatureMethod)
+	ecdsaMethods := []string{dsig.ECDSASHA256SignatureMethod, dsig.ECDSASHA384SignatureMethod, dsig.ECDSASHA512SignatureMethod}
+	if p.Curves == nil {
+		add(0, 0, ecdsaMethods...)
+	} else if len(p.Curves) > 0 {
+		bySize := func(a, b elliptic.Curve) int { return a.Params().BitSize - b.Params().BitSize }
+		add(slices.MinFunc(p.Curves, bySize).Params().BitSize, slices.MaxFunc(p.Curves, bySize).Params().BitSize, ecdsaMethods...)
+	}
+	return extensions
 }
 
 // CheckBlockCipher returns an error if p does not allow encrypting data

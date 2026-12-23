@@ -145,11 +145,11 @@ func checkRequestedAttributesUnique(attributes []Attribute) error {
 
 // SignAttributeQuery adds an enveloped `Signature` element to the
 // `AttributeQuery`, replacing any it already has. It signs with
-// SignatureMethod or, when that is empty, with SHA-256 for the type of Key.
+// SignatureMethod or, when that is empty, with DefaultSignatureMethod.
 func (sp *ServiceProvider) SignAttributeQuery(req *AttributeQuery) error {
 	signatureMethod := sp.SignatureMethod
-	if signatureMethod == "" && !signerutil.IsNil(sp.Key) {
-		signatureMethod = sp.AlgorithmPolicy.DefaultSignatureMethod(sp.Key.Public())
+	if signatureMethod == "" {
+		signatureMethod = sp.DefaultSignatureMethod()
 	}
 	signingContext, err := sp.signingContext(signatureMethod)
 	if err != nil {

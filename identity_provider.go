@@ -176,14 +176,26 @@ type IdentityProvider struct {
 	ServiceProviderProvider ServiceProviderProvider
 	SessionProvider         SessionProvider
 	AssertionMaker          AssertionMaker
-	SignatureMethod         string
-	ValidDuration           *time.Duration
-	ResponseFormTemplate    *template.Template
+
+	// SignatureMethod is the signature method of everything the IdP signs.
+	// If it is empty, it suits the key, the algorithms that the service
+	// provider's metadata says it supports, if it does, and
+	// AlgorithmPolicy (see AlgorithmPolicy.DefaultSignatureMethod).
+	SignatureMethod string
+
+	ValidDuration        *time.Duration
+	ResponseFormTemplate *template.Template
 
 	// AlgorithmPolicy, if set, limits the algorithms and key sizes of the
 	// signatures and encryption this identity provider accepts and makes. See
 	// CNSA1AlgorithmPolicy for a strict one.
 	AlgorithmPolicy *AlgorithmPolicy
+
+	// PublishAlgorithms, if true, lists the signature and digest algorithms
+	// that this identity provider accepts, as AlgorithmPolicy limits them, in
+	// its metadata, so that service providers can choose one of them (SAML V2.0
+	// Metadata Profile for Algorithm Support). SHA-1 is not listed.
+	PublishAlgorithms bool
 
 	// ECDSASignatureDER, if true, encodes the XML signatures this identity provider makes
 	// with an ECDSA key as ASN.1 DER, not as XML Signature 1.1 §6.4.3
@@ -825,6 +837,10 @@ func (idp *IdentityProvider) Metadata() *EntityDescriptor {
 		}
 	}
 
+	if idp.PublishAlgorithms {
+		ed.IDPSSODescriptors[0].Extensions = idp.AlgorithmPolicy.publish(ed.IDPSSODescriptors[0].Extensions)
+	}
+
 	if idp.LogoutURL.String() != "" {
 		logoutBindings := idp.LogoutBindings
 		if len(logoutBindings) == 0 {
@@ -867,7 +883,7 @@ func (idp *IdentityProvider) Handler() http.Handler {
 // generated if the metadata does not have one. The returned element must be
 // serialized as-is: re-indenting it changes the signed content.
 func (idp *IdentityProvider) SignedMetadata() (*etree.Element, error) {
-	signingContext, err := idp.signingContext()
+	signingContext, err := idp.signingContext(nil)
 	if err != nil {
 		return nil, err
 	}
@@ -2258,11 +2274,13 @@ func (req *IdpAuthnRequest) MakeResponse() error {
 
 // signingContext will create a signing context for the request.
 func (req *IdpAuthnRequest) signingContext() (*dsig.SigningContext, error) {
-	return req.IDP.signingContext()
+	return req.IDP.signingContext(req.ServiceProviderMetadata)
 }
 
-// signingContext returns a signing context for the IdP's key and certificate.
-func (idp *IdentityProvider) signingContext() (*dsig.SigningContext, error) {
+// signingContext returns a signing context for the IdP's key and certificate,
+// to sign a message for the service provider whose metadata is peer. If
+// there is no such service provider, as for metadata, peer is nil.
+func (idp *IdentityProvider) signingContext(peer *EntityDescriptor) (*dsig.SigningContext, error) {
 	// A typed-nil key (for example the *rsa.PrivateKey returned by a failed
 	// x509.ParsePKCS1PrivateKey call) is not == nil but panics when used to
 	// sign, so check for that explicitly and return an error instead.
@@ -2308,15 +2326,13 @@ func (idp *IdentityProvider) signingContext() (*dsig.SigningContext, error) {
 		signingContext = dsig.NewDefaultSigningContext(keyStore)
 	}
 
-	// Default to SHA-256 if the signature method isn't set. SHA-1 based
-	// methods are deprecated for XML signatures.
 	publicKey := idp.Certificate.PublicKey
 	if useSigner {
 		publicKey = signer.Public()
 	}
 	signatureMethod := idp.SignatureMethod
 	if signatureMethod == "" {
-		signatureMethod = idp.AlgorithmPolicy.DefaultSignatureMethod(publicKey)
+		signatureMethod = idp.AlgorithmPolicy.DefaultSignatureMethod(publicKey, spAlgorithmSupport(peer)...)
 	}
 
 	signingContext.Canonicalizer = dsig.MakeC14N10ExclusiveCanonicalizerWithPrefixList(canonicalizerPrefixList)

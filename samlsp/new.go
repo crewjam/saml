@@ -420,13 +420,14 @@ func DefaultServiceProvider(opts Options) saml.ServiceProvider {
 		forceAuthn = &opts.ForceAuthn
 	}
 
-	signatureMethod := defaultSigningMethodForKey(opts.Key)
+	signingMethod := (&saml.ServiceProvider{Key: opts.Key, IDPMetadata: opts.IDPMetadata}).DefaultSignatureMethod()
+	signatureMethod := signingMethod
 	if !opts.SignRequest {
 		signatureMethod = ""
 	}
 	var logoutSignatureMethod string
 	if opts.SignLogout {
-		logoutSignatureMethod = defaultSigningMethodForKey(opts.Key)
+		logoutSignatureMethod = signingMethod
 	}
 
 	if opts.DefaultRedirectURI == "" {
@@ -483,30 +484,6 @@ func pathOrDefault(path, defaultPath string) string {
 	return path
 }
 
-// defaultSigningMethodForKey returns the signature method used for signed
-// requests when Options.SignRequest is set. SHA-1 based methods are deprecated
-// for XML signatures, so SHA-256 is used for both RSA and ECDSA keys. Callers
-// that need a different method can set ServiceProvider.SignatureMethod on the
-// returned Middleware.
-//
-// It returns "" for a nil key and for a key type XML signatures cannot use,
-// such as Ed25519; New refuses such a key when signing is requested.
-func defaultSigningMethodForKey(key crypto.Signer) string {
-	if signerutil.IsNil(key) {
-		return ""
-	}
-	// Check public key type to support crypto.Signer implementations (KMS/HSM)
-	// that aren't concrete *rsa.PrivateKey or *ecdsa.PrivateKey types
-	switch key.Public().(type) {
-	case *rsa.PublicKey:
-		return dsig.RSASHA256SignatureMethod
-	case *ecdsa.PublicKey:
-		return dsig.ECDSASHA256SignatureMethod
-	default:
-		return ""
-	}
-}
-
 // checkSigningKey returns an error if opts asks for signed requests or
 // logout messages but opts.Key cannot make XML signatures.
 func checkSigningKey(opts Options) error {
@@ -516,7 +493,7 @@ func checkSigningKey(opts Options) error {
 	if signerutil.IsNil(opts.Key) {
 		return nil // reported where the signature is made
 	}
-	if defaultSigningMethodForKey(opts.Key) == "" {
+	if (&saml.ServiceProvider{Key: opts.Key}).DefaultSignatureMethod() == "" {
 		return fmt.Errorf("samlsp: SignRequest and SignLogout need an RSA or ECDSA Key, not %T", opts.Key.Public())
 	}
 	return nil

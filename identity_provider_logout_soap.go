@@ -92,7 +92,7 @@ func (idp *IdentityProvider) prepareSOAPLogout(metadata *EntityDescriptor, parti
 	for _, opt := range opts {
 		opt(logoutRequest)
 	}
-	signingContext, err := idp.signingContext()
+	signingContext, err := idp.signingContext(metadata)
 	if err != nil {
 		return nil, err
 	}

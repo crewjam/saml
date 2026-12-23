@@ -184,12 +184,12 @@ func (sp *ServiceProvider) MakeSOAPLogoutResponse(logoutRequestID string, status
 }
 
 // soapSignature signs el, a message for the SOAP binding, with Key and
-// SignatureMethod (or, when that is empty, SHA-256 for the type of Key), and
+// SignatureMethod (or, when that is empty, DefaultSignatureMethod), and
 // returns the Signature element.
 func (sp *ServiceProvider) soapSignature(el *etree.Element) (*etree.Element, error) {
 	signatureMethod := sp.SignatureMethod
 	if signatureMethod == "" {
-		signatureMethod = sp.AlgorithmPolicy.DefaultSignatureMethod(sp.Key.Public())
+		signatureMethod = sp.DefaultSignatureMethod()
 	}
 	signingContext, err := sp.signingContext(signatureMethod)
 	if err != nil {
