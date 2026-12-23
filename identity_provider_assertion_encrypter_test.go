@@ -30,7 +30,7 @@ func TestAssertionEncrypterBlockCipher(t *testing.T) {
 		{"this package's SP", spEncryptionMethods(t), xmlenc.AES256GCM.Algorithm()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			enc, ok := assertionEncrypter(nil, tc.methods).(xmlenc.RSA)
+			enc, ok := assertionEncrypter(nil, tc.methods, nil).(xmlenc.RSA)
 			assert.Assert(t, ok)
 			assert.Check(t, is.Equal(tc.want, enc.BlockCipher.Algorithm()))
 		})
@@ -38,7 +38,7 @@ func TestAssertionEncrypterBlockCipher(t *testing.T) {
 
 	configured := xmlenc.OAEP()
 	configured.BlockCipher = xmlenc.AES192CBC
-	enc, ok := assertionEncrypter(configured, methods(xmlenc.AES128GCM.Algorithm())).(xmlenc.RSA)
+	enc, ok := assertionEncrypter(configured, methods(xmlenc.AES128GCM.Algorithm()), nil).(xmlenc.RSA)
 	assert.Assert(t, ok)
 	assert.Check(t, is.Equal(xmlenc.AES192CBC.Algorithm(), enc.BlockCipher.Algorithm()), "a configured encrypter is used as is")
 

@@ -143,7 +143,8 @@
 // says it signs, and name one of its assertion consumer services. The
 // saml.IdentityProvider each method builds turns on checks that package
 // saml leaves off by default for compatibility: it refuses SHA-1
-// signatures, enforces the request's NameIDPolicy and
+// signatures and RSA keys smaller than 2048 bits (see
+// WithAlgorithmPolicy), enforces the request's NameIDPolicy and
 // RequestedAuthnContext, and answers expired requests with a SAML error
 // Response. An IdentityProviderOption can turn one off for an SP that
 // needs it:

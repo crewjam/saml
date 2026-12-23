@@ -189,7 +189,7 @@ func (sp *ServiceProvider) MakeSOAPLogoutResponse(logoutRequestID string, status
 func (sp *ServiceProvider) soapSignature(el *etree.Element) (*etree.Element, error) {
 	signatureMethod := sp.SignatureMethod
 	if signatureMethod == "" {
-		signatureMethod = defaultSignatureMethod(sp.Key.Public())
+		signatureMethod = sp.AlgorithmPolicy.DefaultSignatureMethod(sp.Key.Public())
 	}
 	signingContext, err := sp.signingContext(signatureMethod)
 	if err != nil {

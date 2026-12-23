@@ -25,22 +25,21 @@ func (req *IdpAuthnRequest) verifySimpleSignSignature() error {
 	m.RelayState = req.RelayState
 	m.HasRelayState = m.HasRelayState || req.RelayState != ""
 
-	return checkSPSimpleSignSignature(req.IDP.RejectSHA1Signatures, &m, req.ServiceProviderMetadata, req.Now)
+	return checkSPSimpleSignSignature(req.IDP.signaturePolicy(), &m, req.ServiceProviderMetadata, req.Now)
 }
 
 // checkSPSimpleSignSignature checks the HTTP-POST-SimpleSign signature of m,
 // a message from the service provider whose metadata is metadata, against
-// the signing certificates in that metadata. If rejectSHA1 is set, a SHA-1
-// based SigAlg is refused.
-func checkSPSimpleSignSignature(rejectSHA1 bool, m *simpleSignMessage, metadata *EntityDescriptor, now time.Time) error {
-	if err := checkSigAlgNotSHA1(rejectSHA1, m.SigAlg); err != nil {
+// the signing certificates in that metadata, if policy allows its algorithm.
+func checkSPSimpleSignSignature(policy signaturePolicy, m *simpleSignMessage, metadata *EntityDescriptor, now time.Time) error {
+	if err := policy.checkSigAlg(m.SigAlg); err != nil {
 		return err
 	}
 	algorithm, signature, err := decodeDetachedSignature(m.SigAlg, m.Signature, simpleSignBase64)
 	if err != nil {
 		return err
 	}
-	certs, err := spSigningCerts(metadata)
+	certs, err := policy.signingCerts(spSigningCerts(metadata))
 	if err != nil {
 		return fmt.Errorf("cannot validate signature: %w", err)
 	}

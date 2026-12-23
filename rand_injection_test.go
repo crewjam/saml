@@ -98,6 +98,6 @@ func TestIdentityProviderRandIsUsedToEncrypt(t *testing.T) {
 	readErr := errors.New("the IdentityProvider's Rand was read")
 	idp := &IdentityProvider{Rand: iotest.ErrReader(readErr)}
 	nameID := &NameID{Value: "alice"}
-	_, err = encryptIdentifier(nameID.Element(), cert, encrypterWithRand(identifierEncrypter(nil, nil), idp.configuredRand()))
+	_, err = encryptIdentifier(nameID.Element(), cert, encrypterWithRand(identifierEncrypter(nil, nil, nil), idp.configuredRand()), nil)
 	assert.Check(t, errors.Is(err, readErr), "got %v", err)
 }

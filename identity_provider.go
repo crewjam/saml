@@ -180,6 +180,11 @@ type IdentityProvider struct {
 	ValidDuration           *time.Duration
 	ResponseFormTemplate    *template.Template
 
+	// AlgorithmPolicy, if set, limits the algorithms and key sizes of the
+	// signatures and encryption this identity provider accepts and makes. See
+	// CNSA1AlgorithmPolicy for a strict one.
+	AlgorithmPolicy *AlgorithmPolicy
+
 	// ECDSASignatureDER, if true, encodes the XML signatures this identity provider makes
 	// with an ECDSA key as ASN.1 DER, not as XML Signature 1.1 §6.4.3
 	// requires. Set it only for a peer that runs a version of this module
@@ -766,7 +771,7 @@ func (idp *IdentityProvider) Metadata() *EntityDescriptor {
 										},
 									},
 								},
-								EncryptionMethods: encryptionMethods,
+								EncryptionMethods: idp.AlgorithmPolicy.encryptionMethods(encryptionMethods),
 							},
 						},
 					},
@@ -1980,7 +1985,7 @@ func (req *IdpAuthnRequest) MakeAssertionEl() error {
 		return err
 	}
 	encryptor = encrypterWithRand(encryptor, req.IDP.configuredRand())
-	encryptedDataEl, err := encryptor.Encrypt(certBuf, signedAssertionBuf, nil)
+	encryptedDataEl, err := req.algorithmPolicy().encrypt(encryptor, certBuf, signedAssertionBuf)
 	if err != nil {
 		return err
 	}
@@ -2018,7 +2023,7 @@ func (req *IdpAuthnRequest) encryptSubjectNameID() error {
 	if err != nil {
 		return err
 	}
-	encryptedID, err := encryptIdentifier(subject.NameID.Element(), cert, encrypterWithRand(encrypter, req.IDP.configuredRand()))
+	encryptedID, err := encryptIdentifier(subject.NameID.Element(), cert, encrypterWithRand(encrypter, req.IDP.configuredRand()), req.algorithmPolicy())
 	if err != nil {
 		return fmt.Errorf("cannot encrypt NameID: %w", err)
 	}
@@ -2031,6 +2036,14 @@ func (req *IdpAuthnRequest) encryptSubjectNameID() error {
 // IdpAuthnRequest whose ACSEndpoint is not set, typically because Validate
 // was not called or failed.
 var errNoACSEndpoint = errors.New("the request has no assertion consumer service endpoint: call Validate first")
+
+// algorithmPolicy returns the AlgorithmPolicy of req.IDP, if any.
+func (req *IdpAuthnRequest) algorithmPolicy() *AlgorithmPolicy {
+	if req.IDP == nil {
+		return nil
+	}
+	return req.IDP.AlgorithmPolicy
+}
 
 // assertionEncrypter returns the Encrypter for the assertion of req, and
 // the EncryptedIDs in it, given methods, the EncryptionMethods the service
@@ -2045,7 +2058,7 @@ func (req *IdpAuthnRequest) assertionEncrypter(methods []EncryptionMethod) (xmle
 	if req.IDP != nil {
 		configured = req.IDP.AssertionEncrypter
 	}
-	return assertionEncrypter(configured, methods), nil
+	return assertionEncrypter(configured, methods, req.algorithmPolicy()), nil
 }
 
 // assertionEncrypter returns the Encrypter for an assertion: configured, if
@@ -2057,24 +2070,19 @@ func (req *IdpAuthnRequest) assertionEncrypter(methods []EncryptionMethod) (xmle
 // provider that lists none of them gets AES-128-CBC, as before, since
 // many service providers that do not list their algorithms cannot decrypt
 // AES-GCM.
-func assertionEncrypter(configured xmlenc.Encrypter, methods []EncryptionMethod) xmlenc.Encrypter {
+//
+// Algorithms policy does not allow are replaced with ones it does.
+func assertionEncrypter(configured xmlenc.Encrypter, methods []EncryptionMethod, policy *AlgorithmPolicy) xmlenc.Encrypter {
 	if configured != nil {
 		return configured
 	}
 	encrypter := xmlenc.OAEP()
 	encrypter.DigestMethod = &xmlenc.SHA1
 	encrypter.BlockCipher = xmlenc.AES128CBC
-	listed := make(map[string]bool, len(methods))
-	for _, method := range methods {
-		listed[method.Algorithm] = true
+	if blockCipher := policy.listedBlockCipher(methods); blockCipher != nil {
+		encrypter.BlockCipher = blockCipher
 	}
-	for _, blockCipher := range identifierBlockCiphers {
-		if listed[blockCipher.Algorithm()] {
-			encrypter.BlockCipher = blockCipher
-			break
-		}
-	}
-	return encrypter
+	return policy.restrictEncrypter(encrypter)
 }
 
 // IdpAuthnRequestForm contans HTML form information to be submitted to the
@@ -2302,18 +2310,21 @@ func (idp *IdentityProvider) signingContext() (*dsig.SigningContext, error) {
 
 	// Default to SHA-256 if the signature method isn't set. SHA-1 based
 	// methods are deprecated for XML signatures.
+	publicKey := idp.Certificate.PublicKey
+	if useSigner {
+		publicKey = signer.Public()
+	}
 	signatureMethod := idp.SignatureMethod
 	if signatureMethod == "" {
-		publicKey := idp.Certificate.PublicKey
-		if useSigner {
-			publicKey = signer.Public()
-		}
-		signatureMethod = defaultSignatureMethod(publicKey)
+		signatureMethod = idp.AlgorithmPolicy.DefaultSignatureMethod(publicKey)
 	}
 
 	signingContext.Canonicalizer = dsig.MakeC14N10ExclusiveCanonicalizerWithPrefixList(canonicalizerPrefixList)
 	if err := signingContext.SetSignatureMethod(signatureMethod); err != nil {
 		return nil, err
+	}
+	if err := idp.AlgorithmPolicy.CheckSigner(publicKey, signatureMethod); err != nil {
+		return nil, fmt.Errorf("cannot sign: %w", err)
 	}
 
 	return signingContext, nil

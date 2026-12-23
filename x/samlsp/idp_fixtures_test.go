@@ -159,6 +159,7 @@ func TestIDPFixtures(t *testing.T) {
 					samlsp.WithSigningKey(key, cert),
 					samlsp.WithEncryptionKey(key.(*rsa.PrivateKey), cert),
 					samlsp.WithClock(dsig.NewFakeClockAt(fx.now)),
+					samlsp.WithAlgorithmPolicy(nil), // The fixtures' SP key has 1024 bits.
 				}, opts...)
 				cfg, err := samlsp.New(fx.entityID, samlsp.StaticMetadataBytes(coreTestdata(t, fx.metadata)), opts...)
 				if err != nil {

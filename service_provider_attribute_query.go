@@ -149,7 +149,7 @@ func checkRequestedAttributesUnique(attributes []Attribute) error {
 func (sp *ServiceProvider) SignAttributeQuery(req *AttributeQuery) error {
 	signatureMethod := sp.SignatureMethod
 	if signatureMethod == "" && !signerutil.IsNil(sp.Key) {
-		signatureMethod = defaultSignatureMethod(sp.Key.Public())
+		signatureMethod = sp.AlgorithmPolicy.DefaultSignatureMethod(sp.Key.Public())
 	}
 	signingContext, err := sp.signingContext(signatureMethod)
 	if err != nil {

@@ -194,6 +194,7 @@ func MDQServiceProviders(baseURL string, opts ...MetadataOption) ServiceProvider
 		maxSize:         DefaultMaxMetadataSize,
 		maxCached:       DefaultMaxCachedServiceProviders,
 		maxFetches:      DefaultMaxConcurrentFetches,
+		algorithmPolicy: defaultAlgorithmPolicy(),
 	}
 	for _, opt := range opts {
 		if opt != nil {

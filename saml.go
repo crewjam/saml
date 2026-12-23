@@ -251,7 +251,7 @@
 //
 // # Hardening
 //
-// The saml.ServiceProvider that x/samlsp builds turns on checks that the core package leaves off for compatibility. It validates the authentication context, and refuses unknown conditions, AES-CBC encrypted assertions in unsigned Responses, SHA-1 signatures, expired IDP metadata, non-standard artifacts, and requests whose RelayState is longer than the 80 bytes the bindings allow.
+// The saml.ServiceProvider that x/samlsp builds turns on checks that the core package leaves off for compatibility. It validates the authentication context, and refuses unknown conditions, AES-CBC encrypted assertions in unsigned Responses, SHA-1 signatures, RSA keys smaller than 2048 bits, expired IDP metadata, non-standard artifacts, and requests whose RelayState is longer than the 80 bytes the bindings allow.
 //
 // Each accepted assertion and resolved artifact (and, with x/samlsp/slo, each logout request and logout response) is recorded until it expires, and refused if it comes again. By default the record is kept in memory, in a replay.Memory (github.com/crewjam/saml/x/samlsp/replay), which protects a single process; pass samlsp.WithReplayState a record that all processes share when there are several.
 //
@@ -348,6 +348,12 @@
 //   - RSA-v1.5 (rsa-1_5) key transport. Required by: saml-conformance §4.2. Status: Implemented (xmlenc.PKCS1v15()), but not accepted for decryption unless the application calls xmlenc.RegisterDecrypter(xmlenc.PKCS1v15()): it is open to Bleichenbacher padding-oracle attacks.
 //
 // RSA-SHA1 signatures, AES-128/256 (CBC and GCM) and RSA-OAEP are supported; set ServiceProvider.RejectSHA1Signatures or IdentityProvider.RejectSHA1Signatures to refuse SHA-1 signatures.
+//
+// To limit algorithms and key sizes further, set AlgorithmPolicy on either, or use WithAlgorithmPolicy with x/samlsp and x/samlidp. For example, to refuse RSA keys smaller than 3072 bits:
+//
+//	sp.AlgorithmPolicy = &saml.AlgorithmPolicy{MinRSAKeySize: 3072}
+//
+// It applies to what is accepted and to what is sent. saml.CNSA1AlgorithmPolicy() allows only the algorithms of NSA's CNSA 1.0 suite; many identity providers sign with SHA-256 and are refused by it. The core package sets no limit by default, and x/samlsp and x/samlidp refuse RSA keys smaller than 2048 bits.
 //
 // ECDSA signatures in XML are encoded as [XML Signature 1.1] §6.4.3 requires, as the concatenation of r and s. Versions 0.6.4 and earlier made and accepted only ASN.1 DER, which other implementations refuse. Both encodings are now accepted; set ServiceProvider.ECDSASignatureDER or IdentityProvider.ECDSASignatureDER to keep sending DER to a peer that runs one of those versions. ECDSA signatures of the HTTP-Redirect and HTTP-POST-SimpleSign bindings, whose encoding the bindings do not specify, are sent as DER, as OpenSAML does, and accepted in either encoding.
 //

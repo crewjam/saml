@@ -290,24 +290,24 @@ func (req *IdpLogoutRequest) parseRequest() (*etree.Element, error) {
 func (req *IdpLogoutRequest) verifySignature(root *etree.Element) (*etree.Element, error) {
 	// spSigningCerts (shared with the HTTP-POST-SimpleSign binding) fails if
 	// the metadata has no signing certificate.
-	certs, err := spSigningCerts(req.ServiceProviderMetadata)
+	certs, err := req.IDP.signaturePolicy().signingCerts(spSigningCerts(req.ServiceProviderMetadata))
 	if err != nil {
 		return nil, err
 	}
 
 	if req.simpleSign != nil {
 		// The signature covers the whole message, as received.
-		return nil, checkSPSimpleSignSignature(req.IDP.RejectSHA1Signatures, req.simpleSign, req.ServiceProviderMetadata, req.Now)
+		return nil, checkSPSimpleSignSignature(req.IDP.signaturePolicy(), req.simpleSign, req.ServiceProviderMetadata, req.Now)
 	}
 	if req.redirectMessage != nil && req.redirectMessage.SignedContent != nil {
-		if err := checkSigAlgNotSHA1(req.IDP.RejectSHA1Signatures, req.redirectMessage.SigAlg); err != nil {
+		if err := req.IDP.signaturePolicy().checkSigAlg(req.redirectMessage.SigAlg); err != nil {
 			return nil, err
 		}
 		return nil, checkRedirectBindingSignature(req.redirectMessage, func() ([]*x509.Certificate, error) {
 			return certs, nil
 		}, req.Now, true)
 	}
-	if err := checkEnvelopedSignatureNotSHA1(req.IDP.RejectSHA1Signatures, root); err != nil {
+	if err := req.IDP.signaturePolicy().checkEnvelopedSignature(root); err != nil {
 		return nil, err
 	}
 	return verifiedEnvelopedElement(root, certs, req.IDP.dsigClock())

@@ -53,7 +53,8 @@ func TestParseResponseReplayAtExpiry(t *testing.T) {
 			state := &expiringReplayState{records: map[string]time.Time{}}
 			cfg, err := samlsp.New(fx.entityID, samlsp.StaticMetadataBytes(coreTestdata(t, fx.metadata)),
 				samlsp.WithACSURL(fx.acsURL), samlsp.WithSigningKey(key, cert),
-				samlsp.WithClock(clock), samlsp.WithReplayState(state))
+				samlsp.WithClock(clock), samlsp.WithReplayState(state),
+				samlsp.WithAlgorithmPolicy(nil)) // The fixtures' SP key has 1024 bits.
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -124,6 +124,9 @@
 // sign the Response. Older IdPs that sign with SHA-1 need
 // RejectSHA1Signatures relaxed.
 //
+// RSA keys smaller than 2048 bits are refused too, to verify and to sign.
+// WithAlgorithmPolicy changes that, and can limit the algorithms further.
+//
 // # Replay protection
 //
 // ParseResponse accepts each assertion and each resolved artifact only

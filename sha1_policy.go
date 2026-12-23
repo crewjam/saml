@@ -53,18 +53,3 @@ func checkXMLSignatureNotSHA1(reject bool, sigEl *etree.Element) error {
 	}
 	return nil
 }
-
-// checkEnvelopedSignatureNotSHA1 returns an error if reject is set and the
-// enveloped XML signature of el, its ds:Signature child, uses a SHA-1 based
-// algorithm (see checkXMLSignatureNotSHA1). An element without a signature
-// passes.
-func checkEnvelopedSignatureNotSHA1(reject bool, el *etree.Element) error {
-	if !reject {
-		return nil
-	}
-	sigEl, err := findChild(el, dsig.Namespace, "Signature")
-	if err != nil {
-		return err
-	}
-	return checkXMLSignatureNotSHA1(reject, sigEl)
-}

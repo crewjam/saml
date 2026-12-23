@@ -43,6 +43,7 @@ type Config struct {
 	intermediates   []*x509.Certificate
 	extraCerts      []*x509.Certificate
 	signatureMethod string
+	algorithmPolicy *saml.AlgorithmPolicy
 	nameIDFormats   []saml.NameIDFormat
 	replayState     ReplayState
 	clock           *dsig.Clock
@@ -89,7 +90,7 @@ func New(entityID string, serviceProviders ServiceProviderFunc, opts ...Option) 
 	if err != nil || entityURL.String() != entityID {
 		return nil, fmt.Errorf("samlidp: the entity ID %q is not a URI", entityID)
 	}
-	c := &Config{serviceProviders: serviceProviders, entityID: entityID, entityURL: *entityURL}
+	c := &Config{serviceProviders: serviceProviders, entityID: entityID, entityURL: *entityURL, algorithmPolicy: defaultAlgorithmPolicy()}
 	var o configOptions
 	for _, opt := range opts {
 		if opt != nil {
@@ -129,6 +130,9 @@ func New(entityID string, serviceProviders ServiceProviderFunc, opts ...Option) 
 		return nil, err
 	}
 	idp := c.identityProvider(nil)
+	if err := idp.AlgorithmPolicy.CheckSigner(idp.Signer.Public(), idp.SignatureMethod); err != nil {
+		return nil, fmt.Errorf("samlidp: WithSigningKey: %w", err)
+	}
 	// An IdentityProviderOption may set the time limits too.
 	for _, check := range append([]func(*saml.IdentityProvider) error{checkTimeLimits}, c.checks...) {
 		if err := check(idp); err != nil {
@@ -283,6 +287,35 @@ type ClockOption struct{ clock *dsig.Clock }
 func (o ClockOption) applyConfig(c *Config, _ *configOptions) { c.clock = o.clock }
 
 func (o ClockOption) applyMetadata(m *metadataOptions) { m.clock = o.clock }
+
+// defaultAlgorithmPolicy is the AlgorithmPolicy without WithAlgorithmPolicy.
+func defaultAlgorithmPolicy() *saml.AlgorithmPolicy {
+	return &saml.AlgorithmPolicy{MinRSAKeySize: 2048}
+}
+
+// WithAlgorithmPolicy limits the algorithms and key sizes of the signatures
+// and encryption that the identity provider accepts and makes, in place of the default
+// policy, which only refuses RSA keys smaller than 2048 bits. A nil policy
+// sets no limit. saml.CNSA1AlgorithmPolicy returns a strict policy.
+//
+// Pass it to ParseMetadata or MDQServiceProviders too, to limit the
+// signature of the metadata. EnableInsecureAESCBC and
+// EnableInsecureRSAOAEPSHA1 are still needed for what they allow, and SHA-1
+// signatures are refused whatever the policy says.
+func WithAlgorithmPolicy(policy *saml.AlgorithmPolicy) AlgorithmPolicyOption {
+	return AlgorithmPolicyOption{policy}
+}
+
+// AlgorithmPolicyOption is the option that WithAlgorithmPolicy returns. It
+// is both an Option, for New, and a MetadataOption, for the functions that
+// read service provider metadata, whose signature it limits.
+type AlgorithmPolicyOption struct{ policy *saml.AlgorithmPolicy }
+
+func (o AlgorithmPolicyOption) applyConfig(c *Config, _ *configOptions) {
+	c.algorithmPolicy = o.policy
+}
+
+func (o AlgorithmPolicyOption) applyMetadata(m *metadataOptions) { m.algorithmPolicy = o.policy }
 
 // WithRand sets the source of the cryptographically random bytes the
 // identity provider needs: the IDs of the messages and metadata it issues,
@@ -560,7 +593,7 @@ func (c *Config) identityProvider(opts []IdentityProviderOption) *saml.IdentityP
 func (c *Config) unrestrictedIdentityProvider(opts []IdentityProviderOption) *saml.IdentityProvider {
 	method := c.signatureMethod
 	if method == "" {
-		method = signatureMethod(c.key)
+		method = c.algorithmPolicy.DefaultSignatureMethod(c.key.Public())
 	}
 	nameIDFormats := slices.Clone(c.nameIDFormats)
 	if len(nameIDFormats) == 0 {
@@ -589,6 +622,7 @@ func (c *Config) unrestrictedIdentityProvider(opts []IdentityProviderOption) *sa
 		idp.ValidDuration = &d
 	}
 	harden(idp)
+	idp.AlgorithmPolicy = c.algorithmPolicy
 	for _, opt := range c.idpOptions {
 		if opt != nil {
 			opt(idp)
@@ -705,6 +739,9 @@ func signingContext(idp *saml.IdentityProvider) (*dsig.SigningContext, error) {
 	certs = append(certs, idp.Certificate.Raw)
 	for _, cert := range idp.Intermediates {
 		certs = append(certs, cert.Raw)
+	}
+	if err := idp.AlgorithmPolicy.CheckSigner(idp.Signer.Public(), idp.SignatureMethod); err != nil {
+		return nil, fmt.Errorf("samlidp: cannot sign: %w", err)
 	}
 	ctx, err := xmldsig.NewSigningContext(idp.Signer, certs, idp.ECDSASignatureDER)
 	if err != nil {

@@ -84,13 +84,13 @@ func (c *Config) encryption() encryptionPolicy {
 // the matching Func, which checks it each time it is used; so is what a
 // Func set on idp returns.
 func (p encryptionPolicy) apply(idp *saml.IdentityProvider) {
-	idp.AssertionEncrypterFunc = p.encrypterFunc(idp.AssertionEncrypter, idp.AssertionEncrypterFunc)
+	idp.AssertionEncrypterFunc = p.encrypterFunc(idp.AssertionEncrypter, idp.AssertionEncrypterFunc, idp.AlgorithmPolicy)
 	idp.AssertionEncrypter = nil
-	idp.LogoutNameIDEncrypterFunc = p.encrypterFunc(idp.LogoutNameIDEncrypter, idp.LogoutNameIDEncrypterFunc)
+	idp.LogoutNameIDEncrypterFunc = p.encrypterFunc(idp.LogoutNameIDEncrypter, idp.LogoutNameIDEncrypterFunc, idp.AlgorithmPolicy)
 	idp.LogoutNameIDEncrypter = nil
 }
 
-func (p encryptionPolicy) encrypterFunc(configured xmlenc.Encrypter, fn func([]saml.EncryptionMethod) (xmlenc.Encrypter, error)) func([]saml.EncryptionMethod) (xmlenc.Encrypter, error) {
+func (p encryptionPolicy) encrypterFunc(configured xmlenc.Encrypter, fn func([]saml.EncryptionMethod) (xmlenc.Encrypter, error), algorithms *saml.AlgorithmPolicy) func([]saml.EncryptionMethod) (xmlenc.Encrypter, error) {
 	return func(methods []saml.EncryptionMethod) (xmlenc.Encrypter, error) {
 		switch {
 		case configured != nil:
@@ -105,15 +105,16 @@ func (p encryptionPolicy) encrypterFunc(configured xmlenc.Encrypter, fn func([]s
 			}
 			return enc, p.check(enc)
 		default:
-			return p.choose(methods)
+			return p.choose(methods, algorithms)
 		}
 	}
 }
 
 // choose returns the Encrypter for an SP whose metadata lists methods for
 // its encryption key, or an error if p allows none of the algorithms it
-// lists.
-func (p encryptionPolicy) choose(methods []saml.EncryptionMethod) (xmlenc.Encrypter, error) {
+// lists. Of those, it prefers the ones that algorithms allows too; package
+// saml refuses to encrypt with any other.
+func (p encryptionPolicy) choose(methods []saml.EncryptionMethod, algorithms *saml.AlgorithmPolicy) (xmlenc.Encrypter, error) {
 	listed := make(map[string]bool, len(methods))
 	for _, m := range methods {
 		listed[m.Algorithm] = true
@@ -123,6 +124,12 @@ func (p encryptionPolicy) choose(methods []saml.EncryptionMethod) (xmlenc.Encryp
 	switch {
 	case listed[algorithmRSAOAEP11] || !listed[algorithmRSAOAEPMGF1P] && !listed[algorithmRSA15]:
 		enc = xmlenc.OAEP_SHA256()
+		for _, candidate := range []xmlenc.RSA{xmlenc.OAEP_SHA256(), xmlenc.OAEP_SHA384(), xmlenc.OAEP_SHA512()} {
+			if algorithms.CheckKeyTransport(candidate.Algorithm(), candidate.DigestMethod.Algorithm()) == nil {
+				enc = candidate
+				break
+			}
+		}
 	case listed[algorithmRSAOAEPMGF1P] && p.allowSHA1:
 		// MGF1 is SHA-1 anyway; a SHA-1 digest is what every
 		// implementation of rsa-oaep-mgf1p supports.
@@ -136,7 +143,7 @@ func (p encryptionPolicy) choose(methods []saml.EncryptionMethod) (xmlenc.Encryp
 
 	enc.BlockCipher = nil
 	for _, bc := range gcmBlockCiphers {
-		if listed[bc.Algorithm()] {
+		if listed[bc.Algorithm()] && algorithms.CheckBlockCipher(bc.Algorithm()) == nil {
 			enc.BlockCipher = bc
 			break
 		}
