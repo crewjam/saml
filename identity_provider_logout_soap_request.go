@@ -77,8 +77,7 @@ func (idp *IdentityProvider) serveSOAPLogoutRequest(w http.ResponseWriter, r *ht
 			req.Request.ID, req.ServiceProviderMetadata.EntityID, participantsErr)
 	}
 	if !isParticipant {
-		idp.refuseNonParticipantLogout(req)
-		idp.writeSOAPLogoutResponse(w, req, req.MakeLogoutResponse(StatusRequester))
+		idp.writeSOAPLogoutResponse(w, req, req.MakeLogoutResponse(idp.refuseNonParticipantLogout(req)))
 		return
 	}
 	if statusCode := idp.invalidateSession(w, r, req); statusCode != StatusSuccess {

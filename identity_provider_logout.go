@@ -43,6 +43,14 @@ import (
 // LogoutResponse afterwards. If it returns an error, ServeSLO logs it and
 // answers the service provider with a LogoutResponse whose status is
 // StatusResponder.
+//
+// A request that ServeSLO refuses, because the service provider that sent
+// it is not a participant of the sessions it names (see
+// SessionParticipantTracker), never reaches InvalidateSession, and is
+// answered like a request that names no session. So InvalidateSession
+// should set nothing on w when it ends no session: anything it sets there
+// would let that service provider tell the two cases apart, and with them
+// whether the user is logged in.
 type SessionInvalidator interface {
 	InvalidateSession(w http.ResponseWriter, r *http.Request, req *IdpLogoutRequest) error
 }
@@ -596,9 +604,12 @@ func (req *IdpLogoutRequest) writePostLogoutResponse(w http.ResponseWriter, resp
 // If the SessionProvider implements SessionParticipantTracker and it lists
 // participants for the sessions the request names, but the service provider
 // that sent it is not one of them, the request is refused: no session is
-// ended, and it is answered with StatusRequester. Otherwise any service
+// ended and InvalidateSession is not called. Otherwise any service
 // provider that can name a user's NameID could end that user's sessions,
-// and have the logout propagated to every service provider they use.
+// and have the logout propagated to every service provider they use. The
+// answer to a refused request is the one a request that names no session
+// gets, so that a service provider cannot learn from it whether a user it
+// has no session with is logged in.
 //
 // For a valid request, the IdP session is terminated by calling
 // InvalidateSession if the SessionProvider implements SessionInvalidator.
@@ -673,8 +684,8 @@ func (idp *IdentityProvider) ServeSLO(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !isParticipant {
-		idp.refuseNonParticipantLogout(req)
-		if err := req.WriteLogoutResponse(w, req.MakeLogoutResponse(StatusRequester)); err != nil {
+		statusCode := idp.refuseNonParticipantLogout(req)
+		if err := req.WriteLogoutResponse(w, req.MakeLogoutResponse(statusCode)); err != nil {
 			idp.logf("failed to write logout response: %s", err)
 			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		}
@@ -700,10 +711,17 @@ func (idp *IdentityProvider) ServeSLO(w http.ResponseWriter, r *http.Request) {
 
 // refuseNonParticipantLogout logs that req, a valid LogoutRequest, is
 // refused because its service provider is not a participant of the sessions
-// it names. The caller answers it with StatusRequester.
-func (idp *IdentityProvider) refuseNonParticipantLogout(req *IdpLogoutRequest) {
+// it names, and returns the status the caller answers it with. It is the
+// status invalidateSession returns for a request that names no session: a
+// status of its own would tell the service provider that the user has
+// sessions with other service providers.
+func (idp *IdentityProvider) refuseNonParticipantLogout(req *IdpLogoutRequest) string {
 	idp.logf("refusing logout request %s from %s: it is not a participant of the sessions it names",
 		req.Request.ID, req.ServiceProviderMetadata.EntityID)
+	if _, ok := idp.SessionProvider.(SessionInvalidator); !ok {
+		return StatusResponder
+	}
+	return StatusSuccess
 }
 
 // invalidateSession ends the IdP sessions the valid LogoutRequest req refers

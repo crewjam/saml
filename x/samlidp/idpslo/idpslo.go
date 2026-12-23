@@ -328,8 +328,10 @@ func (req *Request) Matches(p saml.SessionParticipant) bool {
 // Request.Matches), logs the user out of their other participants, and
 // answers with Response; or, if the request is refused, with
 // WriteRequestError. A request that is valid, but whose sessions the IdP
-// will not end, such as from an SP that is not a participant of them, is
-// answered with Response and a status that says so (see WithStatus).
+// cannot end, is answered with Response and a status that says so (see
+// WithStatus). One from an SP that is not a participant of the sessions ends
+// none, and is answered like a request that names no session: a status of its
+// own would tell the SP that the user is logged in elsewhere.
 //
 // opts adjust the saml.IdentityProvider that verifies the request, as for
 // the methods of samlidp.Config, but cannot replace its
