@@ -54,6 +54,19 @@ func (d Duration) MarshalText() ([]byte, error) {
 	return []byte(out), nil
 }
 
+// explicitDuration is a Duration that is written even when it is zero, as
+// PT0S, where Duration writes nothing: an attribute with an empty value is
+// not an xsd:duration, and does not read back.
+type explicitDuration Duration
+
+// MarshalText implements the encoding.TextMarshaler interface.
+func (d explicitDuration) MarshalText() ([]byte, error) {
+	if d == 0 {
+		return []byte("PT0S"), nil
+	}
+	return Duration(d).MarshalText()
+}
+
 const (
 	day   = 24 * time.Hour
 	month = 30 * day  // Assumed to be 30 days.
