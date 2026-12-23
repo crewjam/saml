@@ -24,7 +24,10 @@ func TestExtensionsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	ireq := &saml.IdpAuthnRequest{Request: q, ACSEndpoint: &saml.IndexedEndpoint{}}
-	req := newAuthnRequest(ireq)
+	req, err := newAuthnRequest(ireq)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(req.Extensions) != 2 {
 		t.Fatalf("Extensions = %q", req.Extensions)
 	}
