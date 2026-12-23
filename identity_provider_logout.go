@@ -217,6 +217,9 @@ func (req *IdpLogoutRequest) Validate() error {
 	if serviceProvider == nil {
 		return fmt.Errorf("cannot find service provider %s", serviceProviderID)
 	}
+	if err := req.IDP.checkSPMetadataNotExpired(serviceProvider); err != nil {
+		return err
+	}
 	req.ServiceProviderMetadata = serviceProvider
 
 	signed, err := req.verifySignature(root)
