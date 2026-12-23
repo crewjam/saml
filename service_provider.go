@@ -73,8 +73,8 @@ type SignedElementVerifier interface {
 // way of verifying signatures.
 //
 // The element is passed as it was received. An ECDSA SignatureValue in it is
-// normally encoded as XML Signature 1.1 §6.4.3 requires (r||s), which
-// dsig's ValidationContext.Validate does not verify: it needs ASN.1 DER.
+// encoded either as ASN.1 DER or, as XML Signature 1.1 §6.4.3 requires, as
+// r||s. dsig's ValidationContext.Validate verifies only DER.
 type SignatureVerifier interface {
 	VerifySignature(validationContext *dsig.ValidationContext, el *etree.Element) error
 }
@@ -301,13 +301,11 @@ type ServiceProvider struct {
 	// Metadata Profile for Algorithm Support). SHA-1 is not listed.
 	PublishAlgorithms bool
 
-	// ECDSASignatureDER, if true, encodes the XML signatures this service provider makes
-	// with an ECDSA key as ASN.1 DER, not as XML Signature 1.1 §6.4.3
-	// requires. Set it only for a peer that runs a version of this module
-	// that does not verify the standard encoding: 0.6.4 and earlier. Either
-	// encoding is always accepted. It does not affect RSA keys, nor
-	// HTTP-Redirect and HTTP-POST-SimpleSign signatures, which are always DER.
-	ECDSASignatureDER bool
+	// ECDSASignatureEncoding is the encoding of the XML signatures this
+	// service provider makes with an ECDSA key. The default,
+	// ASN.1 DER, does not conform to XML Signature 1.1 §6.4.3; set it to
+	// ECDSASignatureXMLDSig for that, if the peer verifies it.
+	ECDSASignatureEncoding ECDSASignatureEncoding
 
 	// SignMetadata, if true, asks that the SP metadata be published with an
 	// enveloped XML signature made with Key; samlsp.Middleware.ServeMetadata
@@ -1205,9 +1203,9 @@ func (sp *ServiceProvider) SignEntityDescriptor(ed *EntityDescriptor) (*etree.El
 
 // GetSigningContext returns a dsig.SigningContext initialized based on the Service Provider's configuration
 //
-// With an ECDSA key, it makes the signatures XML Signature asks for (see
-// ECDSASignatureDER), and SignString returns that encoding too. To sign
-// for the HTTP-Redirect binding, use RedirectBindingURL.
+// With an ECDSA key, ECDSASignatureEncoding applies to what SignString
+// returns too. To sign for the HTTP-Redirect binding, use
+// RedirectBindingURL.
 //
 // It returns an error if SignatureMethod is one of the ML-DSA methods, which
 // dsig does not support. SignElement works with all methods.
@@ -1318,7 +1316,7 @@ func (sp *ServiceProvider) signingContext(signatureMethod string) (xmldsig.Signi
 	for _, cert := range sp.Intermediates {
 		chain = append(chain, cert.Raw)
 	}
-	return xmldsig.NewSigningContext(sp.Key, chain, signatureMethod, sp.ECDSASignatureDER)
+	return xmldsig.NewSigningContext(sp.Key, chain, signatureMethod, xmldsig.ECDSAEncoding(sp.ECDSASignatureEncoding))
 }
 
 // SignArtifactResolve adds the `Signature` element to the `ArtifactResolve`,

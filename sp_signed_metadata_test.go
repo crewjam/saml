@@ -16,8 +16,6 @@ import (
 	dsig "github.com/russellhaering/goxmldsig"
 	"gotest.tools/v3/assert"
 	is "gotest.tools/v3/assert/cmp"
-
-	"github.com/crewjam/saml/internal/xmldsig"
 )
 
 // validateSignedMetadata serializes el, parses it again, as a consumer
@@ -33,7 +31,6 @@ func validateSignedMetadata(t *testing.T, el *etree.Element, cert *x509.Certific
 	parsed := etree.NewDocument()
 	assert.NilError(t, parsed.ReadFromBytes(buf))
 	root := parsed.Root()
-	xmldsig.NormalizeSignature(root) // goxmldsig verifies only DER
 
 	validationContext := dsig.NewDefaultValidationContext(&dsig.MemoryX509CertificateStore{
 		Roots: []*x509.Certificate{cert},

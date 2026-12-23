@@ -8,9 +8,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"html"
 	"math/big"
+	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"testing"
 	"time"
 
@@ -97,14 +100,15 @@ func TestECDSASignatureEncoding(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			key, cert := ecdsaTestKey(t, tt.curve)
 			metadataURL := url.URL{Scheme: "https", Host: "example.com", Path: "/metadata"}
-			for _, der := range []bool{false, true} {
+			for _, encoding := range []ECDSASignatureEncoding{ECDSASignatureDefault, ECDSASignatureDER, ECDSASignatureXMLDSig} {
+				der := encoding != ECDSASignatureXMLDSig
 				sign := map[string]func() (*etree.Element, error){
 					"sp": (&ServiceProvider{Key: key, Certificate: cert, MetadataURL: metadataURL,
-						SignatureMethod: tt.method, ECDSASignatureDER: der}).SignedMetadata,
+						SignatureMethod: tt.method, ECDSASignatureEncoding: encoding}).SignedMetadata,
 					"idp signer": (&IdentityProvider{Signer: key, Certificate: cert, MetadataURL: metadataURL,
-						SignatureMethod: tt.method, ECDSASignatureDER: der}).SignedMetadata,
+						SignatureMethod: tt.method, ECDSASignatureEncoding: encoding}).SignedMetadata,
 					"idp key": (&IdentityProvider{Key: crypto.PrivateKey(key), Certificate: cert, MetadataURL: metadataURL,
-						SignatureMethod: tt.method, ECDSASignatureDER: der}).SignedMetadata,
+						SignatureMethod: tt.method, ECDSASignatureEncoding: encoding}).SignedMetadata,
 				}
 				for name, sign := range sign {
 					signed, err := sign()
@@ -126,12 +130,62 @@ func TestECDSASignatureEncoding(t *testing.T) {
 	}
 }
 
+func TestECDSASignatureEncodingFor(t *testing.T) {
+	key, cert := ecdsaTestKey(t, elliptic.P256())
+	rawSP := &EntityDescriptor{EntityID: "raw"}
+	derSP := &EntityDescriptor{EntityID: "der"}
+	otherSP := &EntityDescriptor{EntityID: "other"}
+	for _, general := range []ECDSASignatureEncoding{ECDSASignatureDefault, ECDSASignatureXMLDSig} {
+		idp := &IdentityProvider{Signer: key, Certificate: cert, ECDSASignatureEncoding: general}
+		idp.ECDSASignatureEncodingFor = func(sp *EntityDescriptor) ECDSASignatureEncoding {
+			switch sp.EntityID { // sp is never nil
+			case "raw":
+				return ECDSASignatureXMLDSig
+			case "der":
+				return ECDSASignatureDER
+			}
+			return ECDSASignatureDefault
+		}
+		for _, tt := range []struct {
+			peer *EntityDescriptor
+			raw  bool
+		}{
+			{rawSP, true},
+			{derSP, false},
+			{otherSP, general == ECDSASignatureXMLDSig},
+			{nil, general == ECDSASignatureXMLDSig},
+		} {
+			sc, err := (&IdpAuthnRequest{IDP: idp, ServiceProviderMetadata: tt.peer}).signingContext()
+			assert.NilError(t, err)
+			signed, err := sc.SignEnveloped(etree.NewElement("Response"))
+			assert.NilError(t, err)
+			assert.Check(t, is.Equal(len(signatureValue(t, signed)) == 64, tt.raw), "%v, general %d", tt.peer, general)
+		}
+
+		// A LogoutRequest is encoded for the SP it is sent to.
+		write, err := idp.logoutRequestWriter(&LogoutRequest{ID: "id"}, HTTPPostBinding, rawSP)
+		assert.NilError(t, err)
+		w := httptest.NewRecorder()
+		write(w, httptest.NewRequest("GET", "/", nil))
+		doc := etree.NewDocument()
+		value := regexp.MustCompile(`name="SAMLRequest" value="([^"]*)"`).FindStringSubmatch(w.Body.String())
+		assert.Assert(t, is.Len(value, 2))
+		message, err := base64.StdEncoding.DecodeString(html.UnescapeString(value[1]))
+		assert.NilError(t, err)
+		assert.NilError(t, doc.ReadFromBytes(message))
+		assert.Check(t, is.Len(signatureValue(t, doc.Root()), 64))
+	}
+
+	_, err := (&IdentityProvider{Signer: key, Certificate: cert, ECDSASignatureEncoding: 9}).SignedMetadata()
+	assert.Check(t, is.ErrorContains(err, "invalid ECDSA signature encoding 9"))
+}
+
 // The service provider verifies what the IdP signs: a signed assertion in a
 // signed response, where the inner SignatureValue is covered by the outer
 // signature.
 func TestECDSANestedSignatures(t *testing.T) {
 	key, cert := ecdsaTestKey(t, elliptic.P384())
-	sc, err := xmldsig.NewSigningContext(key, [][]byte{cert.Raw}, dsig.ECDSASHA384SignatureMethod, false)
+	sc, err := xmldsig.NewSigningContext(key, [][]byte{cert.Raw}, dsig.ECDSASHA384SignatureMethod, xmldsig.ECDSARaw)
 	assert.NilError(t, err)
 
 	inner := etree.NewElement("Assertion")
@@ -162,7 +216,7 @@ func TestECDSADetachedSignatureEncodings(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			key, cert := ecdsaTestKey(t, tt.curve)
 			certs := []*x509.Certificate{cert}
-			sp := &ServiceProvider{Key: key, Certificate: cert, SignatureMethod: tt.method}
+			sp := &ServiceProvider{Key: key, Certificate: cert, SignatureMethod: tt.method, ECDSASignatureEncoding: ECDSASignatureXMLDSig}
 			sc, err := GetSigningContext(sp)
 			assert.NilError(t, err)
 			encoded, err := signDetached(sc, "SAMLRequest=x")
