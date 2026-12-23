@@ -85,6 +85,15 @@ func TestRequestedAttributesSelection(t *testing.T) {
 			attributeService(1, &no, requested("a", "", false)),
 			attributeService(2, &yes, requested("b", "", false)),
 		}, "", []string{"b"}},
+		{"first not marked isDefault false", []saml.AttributeConsumingService{
+			attributeService(1, &no, requested("a", "", false)),
+			attributeService(2, nil, requested("b", "", false)),
+			attributeService(3, nil, requested("c", "", false)),
+		}, "", []string{"b"}},
+		{"all marked isDefault false", []saml.AttributeConsumingService{
+			attributeService(1, &no, requested("a", "", false)),
+			attributeService(2, &no, requested("b", "", false)),
+		}, "", []string{"a"}},
 		{"index", []saml.AttributeConsumingService{
 			attributeService(1, nil, requested("a", "", false)),
 			attributeService(2, &yes, requested("b", "", false)),

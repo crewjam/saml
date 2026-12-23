@@ -102,10 +102,16 @@ func requestedAttributes(d *saml.SPSSODescriptor, entityID, index string) ([]sam
 }
 
 // defaultAttributeConsumingService returns the first of services marked
-// isDefault="true", else the first, else nil (saml-metadata §2.4.4.1).
+// isDefault="true", else the first not marked isDefault="false", else the
+// first, else nil (saml-metadata §2.4.4, as amended by erratum E87).
 func defaultAttributeConsumingService(services []saml.AttributeConsumingService) *saml.AttributeConsumingService {
 	for i := range services {
 		if services[i].IsDefault != nil && *services[i].IsDefault {
+			return &services[i]
+		}
+	}
+	for i := range services {
+		if services[i].IsDefault == nil {
 			return &services[i]
 		}
 	}
