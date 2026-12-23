@@ -259,7 +259,10 @@ type ServiceProvider struct {
 	DefaultRedirectURI string
 
 	// SignatureVerifier, if non-nil, allows you to implement an alternative way
-	// to verify signatures.
+	// to verify signatures. Only XML signatures are passed to it. The detached
+	// signature of the HTTP-Redirect and HTTP-POST-SimpleSign bindings (the
+	// SigAlg and Signature parameters) cannot be put to the verifier, so a
+	// message signed that way is refused for as long as this is set.
 	SignatureVerifier SignatureVerifier
 
 	// SignatureMethod, if non-empty, authentication requests will be signed.
