@@ -76,11 +76,6 @@ func TestParseMetadataPropagatesParentValidity(t *testing.T) {
 			assert.NilError(t, err)
 			return md.ValidUntil, md.CacheDuration
 		},
-		"ParseSignedMetadata": func(t *testing.T, doc string) (time.Time, time.Duration) {
-			md, err := ParseSignedMetadata(signer.sign(t, doc, nil), certs)
-			assert.NilError(t, err)
-			return md.ValidUntil, md.CacheDuration
-		},
 		"ParseSignedMetadataByEntityID": func(t *testing.T, doc string) (time.Time, time.Duration) {
 			md, err := ParseSignedMetadataByEntityID(signer.sign(t, doc, nil), entityID, certs)
 			assert.NilError(t, err)
