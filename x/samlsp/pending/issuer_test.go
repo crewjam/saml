@@ -167,10 +167,10 @@ func TestIssuerOfLoginWithoutEntityID(t *testing.T) {
 	}
 }
 
-// A cookie set before Remember kept the IdP is still found, with no
+// The login of a Message that names no IdP is found with no
 // IdentityProvider, and its Response is accepted without the check, as the
 // package documentation says.
-func TestIssuerOldCookie(t *testing.T) {
+func TestIssuerUnnamed(t *testing.T) {
 	ts := newTenants(t)
 	tr := newTracker(t, ts.cfg)
 	msg, err := ts.cfg.AuthnRequest(t.Context(), "state-a", idpOption(ts.a))

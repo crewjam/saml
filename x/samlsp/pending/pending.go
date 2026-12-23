@@ -42,8 +42,11 @@
 // context the request asked for (samlsp.WithAuthnContext), its expiry, the
 // application's data or the slot it is in. It is not encrypted: do not put
 // secrets in the data. Every server that serves the ACS must use the same
-// key. Login.ResponseOption gives ParseResponse both the request ID and
-// the authentication context, so that the context is enforced.
+// key. It is also bound to the entity ID and ACS URL of the Config: the
+// Tracker of another SP that has the same key, like another tenant's on one
+// server, does not find the login. Login.ResponseOption gives ParseResponse
+// both the request ID and the authentication context, so that the context
+// is enforced.
 //
 // The cookie's path is that of the ACS URL, so the browser sends it there
 // only. Since the IdP sends its Response with a cross-site POST, which
@@ -125,13 +128,17 @@
 // Login.IdentityProvider (samlsp.WithIdentityProvider) rather than one
 // chosen from the Response.
 //
-// A cookie set before Remember kept the IdP has none: Login.IdentityProvider
-// is then "" and Login.ResponseOption does not check the Issuer. Such
-// cookies expire within the max age of the Tracker that set them
-// (DefaultMaxAge), and the MAC stops anyone from removing the IdP from a
-// newer cookie. A cookie that Remember sets for a Message of
-// Config.AuthnRequest always has one, since AuthnRequest refuses an IdP
+// Login.IdentityProvider is "", and Login.ResponseOption does not check the
+// Issuer, only if the Message given to Remember names no IdP. A Message of
+// Config.AuthnRequest always names one, since AuthnRequest refuses an IdP
 // whose metadata has no entityID.
+//
+// Several SPs may use one key, such as one Config per tenant, each with its
+// own entity ID or ACS URL. Otherwise a tenant could start a login at its
+// own SP, which asks for no second factor, and finish it at another's, which
+// does (samlsp.WithAuthnContext). Configs that have both the entity ID and
+// the ACS URL in common are one SP to the Tracker: tell their tenants apart
+// in the data given to Remember, or give each a key of its own (DeriveKey).
 //
 // This package is built only on the public API of x/samlsp, which itself
 // leaves sessions and cookies to the application. Applications that keep
@@ -198,7 +205,7 @@ var ErrNotFound = errors.New("pending: no login in progress for this RelayState"
 // ErrInvalid is returned by Find when no slot holds a login for
 // the RelayState and the cookie of the RelayState's slot was not made by
 // Remember with this Tracker's key: it was changed, made with another
-// key, or made for another slot.
+// key, or made for another SP or another slot.
 var ErrInvalid = errors.New("pending: the login cookie is not valid")
 
 // Login is a login in progress that Find found.
@@ -211,8 +218,7 @@ type Login struct {
 	// IdentityProvider is the entity ID of the identity provider the
 	// AuthnRequest was sent to (samlsp.Message.IdentityProvider): the
 	// only one whose Response ResponseOption accepts. Pass ParseResponse
-	// that IdP's metadata. It is "" for a login remembered before the
-	// cookie kept it, or for a Message that names no IdP.
+	// that IdP's metadata. It is "" for a Message that names no IdP.
 	IdentityProvider string
 
 	// AuthnContext is the authentication context that the AuthnRequest
@@ -260,6 +266,7 @@ func (l *Login) ResponseOption() samlsp.ResponseOption {
 // safe for concurrent use.
 type Tracker struct {
 	key    []byte
+	sp     []byte // spTag of the Config
 	prefix string
 	path   string
 	domain string
@@ -345,7 +352,10 @@ func DeriveKey(secret []byte, label string) ([]byte, error) {
 // New returns a Tracker for the logins of config, whose cookies are
 // authenticated with key. key must be at least MinKeyLength random bytes,
 // kept secret and shared by every server that serves the ACS. Changing it
-// fails the logins in progress.
+// fails the logins in progress, as does changing the entity ID or ACS URL
+// of config. Several SPs may use one key for their Trackers: a Tracker finds
+// a login only if it was remembered for the entity ID and ACS URL of its own
+// config.
 func New(config *samlsp.Config, key []byte, opts ...Option) (*Tracker, error) {
 	if config == nil {
 		return nil, errors.New("pending: the config is nil")
@@ -359,6 +369,7 @@ func New(config *samlsp.Config, key []byte, opts ...Option) (*Tracker, error) {
 	}
 	t := &Tracker{
 		key:    append([]byte(nil), key...),
+		sp:     spTag(config.EntityID(), config.ACSURL()),
 		prefix: DefaultCookiePrefix,
 		path:   acs.EscapedPath(),
 		secure: acs.Scheme == "https",
@@ -418,7 +429,7 @@ type payload struct {
 
 	// IDP is the entity ID of the IdP, kept small: one that begins
 	// with "https://" as "~" and the rest, and any other as "=" and the
-	// whole. Cookies set before it was kept have none.
+	// whole. It is "" if the Message names none.
 	IDP string `json:"p,omitempty"`
 }
 
@@ -646,7 +657,7 @@ func (t *Tracker) Forget(w http.ResponseWriter, login *Login) {
 }
 
 // open returns the payload of the cookie named name whose value is value,
-// and false if the cookie was not made by Remember with t's key.
+// and false if the cookie was not made by Remember with t's key, for t's SP.
 func (t *Tracker) open(name, value string) (payload, bool) {
 	var p payload
 	encBody, encMAC, ok := strings.Cut(value, ".")
@@ -699,10 +710,21 @@ func (t *Tracker) isSlot(name string) bool {
 // bits, which keeps slot cookies small and forgeries out of reach.
 const macSize = 16
 
-// mac authenticates body as the content of the cookie named name.
+// spTag names an SP in the MAC of its cookies. It has the same length for
+// all, and no two SPs share one: the entity ID is hashed by itself, so that
+// no part of it can pass for part of the ACS URL.
+func spTag(entityID, acsURL string) []byte {
+	id, acs := sha256.Sum256([]byte(entityID)), sha256.Sum256([]byte(acsURL))
+	return append(id[:], acs[:]...)
+}
+
+// mac authenticates body as the content of the cookie named name, set for
+// t's SP. The SP is not in the cookie, where it would take room: to the
+// Tracker of another SP, the cookie is one made with another key.
 func (t *Tracker) mac(name string, body []byte) []byte {
 	h := hmac.New(sha256.New, t.key)
-	h.Write([]byte("crewjam/saml/x/samlsp/pending v2\x00"))
+	h.Write([]byte("crewjam/saml/x/samlsp/pending v3\x00"))
+	h.Write(t.sp)
 	h.Write([]byte(name))
 	h.Write([]byte{0})
 	h.Write(body)
