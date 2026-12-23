@@ -47,6 +47,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/beevik/etree"
@@ -297,24 +298,44 @@ type Request struct {
 }
 
 // Matches reports whether p, a participant of an IdP session, is one of
-// the sessions the request names: the request's NameID value must be that
-// of p, and if the request names SessionIndexes, p's SessionIndex must be
-// one of them. Only the SP that sent the request is matched: use it to
-// find the IdP sessions to end, then log the user out of the other
-// participants of those sessions.
+// the sessions the request names. Only the SP that sent the request is
+// matched: use it to find the IdP sessions to end, then log the user out
+// of the other participants of those sessions.
+//
+// p must have the NameID value of the request. If the request names
+// SessionIndexes, p's SessionIndex must be one of them, and that decides:
+// the IdP chose the index, and an SP may send the NameID in another Format
+// than it was issued in.
+//
+// If it names none, p must hold the same NameID: the value together with
+// its Format, NameQualifier and SPNameQualifier (saml-core §2.2.2, §8.3),
+// so that a username which is also another user's email address does not
+// match that user. An omitted Format is
+// urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified, and an omitted
+// SPNameQualifier is the SP that sent the request. An omitted
+// NameQualifier means this IdP, whose entity ID the Request does not
+// record, so NameQualifiers are compared only when both NameIDs have one.
+// An SP that sends no SessionIndex must therefore send the NameID with the
+// Format it was issued in: "unspecified" matches no other.
 func (req *Request) Matches(p saml.SessionParticipant) bool {
 	if p.ServiceProviderID != req.ServiceProvider || req.NameID.Value == "" || p.NameID.Value != req.NameID.Value {
 		return false
 	}
-	if len(req.SessionIndexes) == 0 {
-		return true
+	if len(req.SessionIndexes) > 0 {
+		return slices.Contains(req.SessionIndexes, p.SessionIndex)
 	}
-	for _, index := range req.SessionIndexes {
-		if index == p.SessionIndex {
-			return true
+	orDefault := func(v, def string) string {
+		if v == "" {
+			return def
 		}
+		return v
 	}
-	return false
+	unspecified := string(saml.UnspecifiedNameIDFormat)
+	if orDefault(p.NameID.Format, unspecified) != orDefault(req.NameID.Format, unspecified) ||
+		orDefault(p.NameID.SPNameQualifier, req.ServiceProvider) != orDefault(req.NameID.SPNameQualifier, req.ServiceProvider) {
+		return false
+	}
+	return p.NameID.NameQualifier == "" || req.NameID.NameQualifier == "" || p.NameID.NameQualifier == req.NameID.NameQualifier
 }
 
 // ParseRequest verifies a LogoutRequest that a service provider sent to
