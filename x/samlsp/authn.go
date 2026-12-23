@@ -187,9 +187,11 @@ func WithAttributeConsumingServiceIndex(index int) AuthnOption {
 	return authnOptionFunc(func(o *authnOptions) { o.attributeIndex = &index })
 }
 
-// WithAllowCreate sets the AllowCreate of the NameIDPolicy, which is true
-// by default: whether the IdP may create a new identifier for the user
-// for this SP (saml-core §3.4.1.1).
+// WithAllowCreate sets the AllowCreate of the NameIDPolicy: whether the IdP
+// may create a new identifier for the user for this SP (saml-core
+// §3.4.1.1). By default it is true, or omitted when the request asks for a
+// transient NameID, with which SAML forbids it (erratum E14). Pass true for
+// an IdP that requires it even so.
 func WithAllowCreate(allow bool) AuthnOption {
 	return modifyRequest(func(req *saml.AuthnRequest) {
 		if req.NameIDPolicy == nil {

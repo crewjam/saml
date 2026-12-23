@@ -1135,9 +1135,19 @@ func (sp *ServiceProvider) makeArtifactResolveRequest(artifactID, destination st
 // MakeAuthenticationRequest produces a new AuthnRequest object to send to the idpURL
 // that uses the specified binding (HTTPRedirectBinding or HTTPPostBinding)
 func (sp *ServiceProvider) MakeAuthenticationRequest(idpURL string, binding string, resultBinding string) (*AuthnRequest, error) {
-
-	allowCreate := true
 	nameIDFormat := sp.nameIDFormat()
+	nameIDPolicy := &NameIDPolicy{
+		// TODO(ross): figure out exactly policy we need
+		// urn:mace:shibboleth:1.0:nameIdentifier
+		// urn:oasis:names:tc:SAML:2.0:nameid-format:transient
+		Format: &nameIDFormat,
+	}
+	// AllowCreate must not be used with transient NameIDs, and should
+	// otherwise be true (saml-core §3.4.1.1, as amended by erratum E14).
+	if nameIDFormat != string(TransientNameIDFormat) {
+		allowCreate := true
+		nameIDPolicy.AllowCreate = &allowCreate
+	}
 	req := AuthnRequest{
 		AssertionConsumerServiceURL: sp.AcsURL.String(),
 		Destination:                 idpURL,
@@ -1149,13 +1159,7 @@ func (sp *ServiceProvider) MakeAuthenticationRequest(idpURL string, binding stri
 			Format: "urn:oasis:names:tc:SAML:2.0:nameid-format:entity",
 			Value:  firstSet(sp.EntityID, sp.MetadataURL.String()),
 		},
-		NameIDPolicy: &NameIDPolicy{
-			AllowCreate: &allowCreate,
-			// TODO(ross): figure out exactly policy we need
-			// urn:mace:shibboleth:1.0:nameIdentifier
-			// urn:oasis:names:tc:SAML:2.0:nameid-format:transient
-			Format: &nameIDFormat,
-		},
+		NameIDPolicy:          nameIDPolicy,
 		ForceAuthn:            sp.ForceAuthn,
 		RequestedAuthnContext: sp.RequestedAuthnContext,
 		Scoping:               sp.Scoping,
