@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	dsig "github.com/russellhaering/goxmldsig"
 
@@ -216,7 +217,8 @@ func StaticMetadataBytes(data []byte, opts ...MetadataOption) MetadataFunc {
 // data may be an EntityDescriptor or an EntitiesDescriptor aggregate; the
 // result is the IdP's EntityDescriptor. It returns an error if data is not
 // metadata, is not signed by one of the WithMetadataSigners certificates,
-// describes no single identity provider, or gives it no entityID; and one
+// describes no single identity provider, or gives it no entityID or one
+// longer than 1024 characters (saml-metadata §2.2.1); and one
 // that matches saml.ErrExpired if, by the clock of WithClock, the
 // validUntil (saml-metadata §2.2.1) has passed of the IdP's entity, of its
 // IDPSSODescriptor or AttributeAuthorityDescriptor roles, or of an
@@ -382,6 +384,9 @@ func newRemote(metadataURL string, o metadataOptions) *samlmd.Remote {
 
 var errNoIDPEntityID = errors.New("samlsp: the identity provider metadata has no entityID")
 
+// maxEntityIDLength is the longest entityID (saml-metadata §2.2.1).
+const maxEntityIDLength = 1024
+
 // checkIDPMetadata returns an error if md does not describe an identity
 // provider: an entity with an IDPSSODescriptor or, for QueryAttributes
 // only, an AttributeAuthorityDescriptor. The methods that need an
@@ -394,12 +399,20 @@ var errNoIDPEntityID = errors.New("samlsp: the identity provider metadata has no
 // and a login is recorded as sent to it (Message.IdentityProvider,
 // WithExpectedIssuer). Without one a login would name no IdP, and
 // x/samlsp/pending reads that as a login any IdP may answer.
+//
+// An entityID of more than the 1024 characters that saml-metadata §2.2.1
+// allows is refused too, with an error that does not quote it: other
+// errors do, any client can cause those, and applications log them.
 func checkIDPMetadata(md *saml.EntityDescriptor) error {
 	if md == nil {
 		return errors.New("samlsp: nil identity provider metadata")
 	}
 	if md.EntityID == "" {
 		return errNoIDPEntityID
+	}
+	// The byte length rules out a huge entityID without walking it.
+	if len(md.EntityID) > maxEntityIDLength*utf8.UTFMax || utf8.RuneCountInString(md.EntityID) > maxEntityIDLength {
+		return fmt.Errorf("samlsp: the entityID of the identity provider metadata is longer than %d characters", maxEntityIDLength)
 	}
 	if len(md.IDPSSODescriptors) == 0 && len(md.AttributeAuthorityDescriptors) == 0 {
 		return fmt.Errorf("samlsp: metadata for %q has no IDPSSODescriptor or AttributeAuthorityDescriptor", md.EntityID)
