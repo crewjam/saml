@@ -427,7 +427,8 @@ type ServiceProvider struct {
 	// MaxIssueDelay, if not zero, replaces the package-level MaxIssueDelay
 	// for this ServiceProvider: the longest allowed time between a
 	// message's IssueInstant and its receipt, which also bounds how long
-	// replay records are kept.
+	// replay records are kept (all but the record of a resolved artifact,
+	// see ReplayCache).
 	MaxIssueDelay time.Duration
 
 	// IgnoreCertificateExpiry, if true, disables the check that the IDP's
@@ -498,7 +499,11 @@ type ServiceProvider struct {
 	// resolved only once). A
 	// type 0x0004 artifact is recorded under "Artifact:" followed by the hex
 	// SourceID, a colon and the hex MessageHandle; any other artifact under
-	// "Artifact:raw:" followed by its value.
+	// "Artifact:raw:" followed by its value. An artifact carries no time,
+	// and how long it stays resolvable is up to the IdP, so its record is
+	// kept for ten minutes (or MaxIssueDelay, if that is longer) rather than
+	// the few minutes the record of an assertion is kept: size a bounded
+	// cache for that.
 	ReplayCache AssertionReplayCache
 
 	// RequireStandardArtifacts, if true, makes ParseResponse refuse a

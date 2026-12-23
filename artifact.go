@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // artifactTypeCode4 is the TypeCode of the only artifact format SAML 2.0
@@ -23,6 +24,15 @@ const artifactType4Length = 2 + 2 + 20 + 20
 // under in an AssertionReplayCache. Like logoutRequestReplayKeyPrefix, it
 // keeps artifacts apart from assertion IDs, which contain no colon.
 const artifactReplayKeyPrefix = "Artifact:"
+
+// artifactReplayRetention is the least time the record of a resolved
+// artifact is kept. An artifact carries no time: how long it stays
+// resolvable is for the IdP alone to decide, and the IdP may build the
+// Response only at the moment the artifact is resolved. So neither the issue
+// delay nor the times in the Response tell when the artifact can no longer
+// be used. IdPs keep an artifact for a few minutes at most (x/samlidp/idpartifact
+// for two), so the record outlasts it.
+const artifactReplayRetention = 10 * time.Minute
 
 // maxArtifactLength is the longest SAMLart value, in bytes, that checkArtifact
 // accepts. A type 0x0004 artifact is 60 characters of base64; the bound
@@ -136,8 +146,10 @@ func (sp *ServiceProvider) checkArtifact(artifactID string) (*samlArtifact, erro
 // refusing it if it was recorded before. A type 0x0004 artifact is recorded
 // by its SourceID and MessageHandle, so that the same message cannot be
 // resolved again through another EndpointIndex; any other artifact by its
-// value. The record is kept for the issue delay (see maxIssueDelay), which bounds how long an
-// IdP should keep an artifact resolvable (saml-bindings-2.0-os §3.6.5.2).
+// value. The record is kept for artifactReplayRetention, or for the issue
+// delay (see maxIssueDelay) if that is longer: the issue delay does not say
+// how long the IdP goes on resolving the artifact, and the record must not
+// lapse before the IdP stops.
 // It is called only once the artifact has resolved to a verified Response,
 // because anyone can make a SAMLart with the right SourceID.
 func (sp *ServiceProvider) consumeArtifact(artifactID string, artifact *samlArtifact) error {
@@ -148,7 +160,7 @@ func (sp *ServiceProvider) consumeArtifact(artifactID string, artifact *samlArti
 	if artifact != nil {
 		key = artifactReplayKeyPrefix + hex.EncodeToString(artifact.SourceID[:]) + ":" + hex.EncodeToString(artifact.MessageHandle[:])
 	}
-	if err := sp.ReplayCache.Consume(key, sp.now().Add(sp.maxIssueDelay())); err != nil {
+	if err := sp.ReplayCache.Consume(key, sp.now().Add(max(artifactReplayRetention, sp.maxIssueDelay()))); err != nil {
 		return fmt.Errorf("artifact: %w", err)
 	}
 	return nil

@@ -546,7 +546,8 @@ func WithClockSkew(d time.Duration) Option {
 
 // WithMaxIssueDelay sets the longest allowed time between the IssueInstant
 // of a message from the IdP and its receipt, which also bounds how long
-// replay records are kept. It sets saml.ServiceProvider.MaxIssueDelay, so
+// replay records are kept (all but the record of a resolved artifact, which
+// is kept for at least ten minutes). It sets saml.ServiceProvider.MaxIssueDelay, so
 // it applies to this Config only. Zero, the default, means
 // saml.MaxIssueDelay.
 func WithMaxIssueDelay(d time.Duration) Option {
