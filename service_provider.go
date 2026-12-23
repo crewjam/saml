@@ -496,10 +496,11 @@ type ServiceProvider struct {
 	// It also records each artifact ParseResponse resolves, once the IdP
 	// has resolved it to a verified Response, and refuses an artifact it has
 	// already recorded (saml-bindings-2.0-os §3.6.5.2: an artifact is
-	// resolved only once). A
-	// type 0x0004 artifact is recorded under "Artifact:" followed by the hex
-	// SourceID, a colon and the hex MessageHandle; any other artifact under
-	// "Artifact:raw:" followed by its value. An artifact carries no time,
+	// resolved only once). A type 0x0004 artifact is recorded under
+	// "Artifact:" followed by the hex SourceID of the IdP, a colon and the
+	// hex MessageHandle, however it is spelled; any other artifact under
+	// "Artifact:raw:" followed by its value without base64 padding. An
+	// artifact carries no time,
 	// and how long it stays resolvable is up to the IdP, so its record is
 	// kept for ten minutes (or MaxIssueDelay, if that is longer) rather than
 	// the few minutes the record of an assertion is kept: size a bounded
@@ -1615,7 +1616,7 @@ func (sp *ServiceProvider) handleArtifactRequest(ctx context.Context, artifactID
 	// with this one, is still refused: by the IdP, which returns the message
 	// only once (saml-bindings-2.0-os §3.6.5.2), by the ReplayCache record
 	// of the assertion, and by this record.
-	if err := sp.consumeArtifact(artifactID, artifact); err != nil {
+	if err := sp.consumeArtifact(artifactID); err != nil {
 		retErr.PrivateErr = classify(err, ErrArtifactResolution)
 		return nil, retErr
 	}

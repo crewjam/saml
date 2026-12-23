@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/beevik/etree"
@@ -253,6 +254,61 @@ func TestArtifactDecodingReplay(t *testing.T) {
 		assert.Check(t, is.ErrorContains(privateErr, "store unavailable"))
 		assert.Check(t, !errors.Is(privateErr, ErrAssertionReplayed))
 	})
+}
+
+// The MessageHandle names the message at the IdP (saml-bindings-2.0-os
+// §3.6.4), and an IdP may accept other spellings of the artifact. A used
+// artifact is refused in all of them.
+func TestArtifactDecodingReplayRewritten(t *testing.T) {
+	otherSourceID := artifactdecIDPSourceID()
+	otherSourceID[0] ^= 1
+	artifact := artifactdecMake(7, artifactdecIDPSourceID(), 0xff)
+	text := strings.TrimRight(artifact, "=")
+	raw, err := base64.StdEncoding.DecodeString(artifact)
+	assert.NilError(t, err)
+
+	for name, rewritten := range map[string]string{
+		"another SourceID":                   artifactdecMake(7, otherSourceID, 0xff),
+		"another SourceID and EndpointIndex": artifactdecMake(0, otherSourceID, 0xff),
+		"unused bits of the base64 differ":   text[:len(text)-1] + "9=",
+		"padding removed":                    text,
+		"padding added":                      artifact + "=",
+		"URL-safe alphabet":                  strings.ReplaceAll(artifact, "/", "_"),
+		"URL-safe alphabet without padding":  strings.ReplaceAll(text, "/", "_"),
+		"stray character":                    artifact[:8] + "!" + artifact[8:],
+		"text after the padding":             artifact + "AAAA",
+		"bytes after the MessageHandle":      base64.StdEncoding.EncodeToString(append(raw[:len(raw):len(raw)], 0, 0, 0)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Assert(t, rewritten != artifact)
+			e, _ := artifactdecSetup(t)
+			cache := memoryReplayCache{}
+			e.sp.ReplayCache = cache
+			_, err := e.sp.ParseResponse(spcovArtifactRequest(artifact), []string{spcovRequestID})
+			assert.NilError(t, err)
+			// Forget the assertion, so that the artifact's record has to
+			// refuse it: an IdP may build a new assertion each time.
+			delete(cache, "id-assertion")
+			_, err = e.sp.ParseResponse(spcovArtifactRequest(rewritten), []string{spcovRequestID})
+			assert.Check(t, is.ErrorIs(spcovPrivateErr(t, err), ErrAssertionReplayed))
+		})
+	}
+}
+
+// Artifacts of a format this package does not know are told apart by their
+// whole value, even when they have the length of a type 0x0004 artifact.
+func TestArtifactReplayKeyOtherFormats(t *testing.T) {
+	seen := map[string]string{}
+	for _, artifact := range []string{
+		"", "a", "the-artifact", "the_artifact", "thexartifact", strings.Repeat("A", 60),
+		"AAUA" + strings.Repeat("A", 55) + "B", "AAUB" + strings.Repeat("A", 55) + "B",
+	} {
+		key := artifactReplayKey(artifact, "https://idp.example.com")
+		assert.Check(t, is.Equal(key, "Artifact:raw:"+artifact))
+		assert.Check(t, seen[key] == "", "%q and %q have the same key", artifact, seen[key])
+		seen[key] = artifact
+	}
+	assert.Check(t, is.Equal(artifactReplayKey("abc=", ""), artifactReplayKey("abc", "")))
 }
 
 // An artifact is recorded only once it resolves: one that the IdP does not

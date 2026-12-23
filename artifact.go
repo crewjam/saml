@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -142,24 +143,65 @@ func (sp *ServiceProvider) checkArtifact(artifactID string) (*samlArtifact, erro
 	return artifact, nil
 }
 
+// artifactReplayKey returns the key under which consumeArtifact records the
+// SAMLart value artifactID, resolved by the IdP whose entity ID is
+// idpEntityID.
+//
+// An IdP finds the message by the MessageHandle of a type 0x0004 artifact,
+// and may read the rest of it leniently. So the key has the MessageHandle
+// and the SourceID of that IdP, not the one in the artifact, and the
+// artifact is decoded here as leniently as an IdP might: with or without
+// padding, in either base64 alphabet, skipping other characters and
+// ignoring what follows the MessageHandle. Any other artifact is of a
+// format this package does not know, and its key has its value, without
+// padding.
+func artifactReplayKey(artifactID, idpEntityID string) string {
+	raw := decodeBase64Leniently(artifactID)
+	if len(raw) < artifactType4Length || binary.BigEndian.Uint16(raw[0:2]) != artifactTypeCode4 {
+		return artifactReplayKeyPrefix + "raw:" + strings.TrimRight(artifactID, "=")
+	}
+	sourceID := artifactSourceID(idpEntityID)
+	return artifactReplayKeyPrefix + hex.EncodeToString(sourceID[:]) + ":" + hex.EncodeToString(raw[24:44])
+}
+
+// decodeBase64Leniently decodes the characters of s that are in the
+// standard or the URL-safe base64 alphabet, and ignores all others.
+func decodeBase64Leniently(s string) []byte {
+	digits := strings.Map(func(c rune) rune {
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '+', c == '/':
+			return c
+		case c == '-':
+			return '+'
+		case c == '_':
+			return '/'
+		}
+		return -1
+	}, s)
+	if len(digits)%4 == 1 {
+		digits = digits[:len(digits)-1] // one digit is not a whole byte
+	}
+	raw, _ := base64.RawStdEncoding.DecodeString(digits) // digits has nothing that can fail
+	return raw
+}
+
 // consumeArtifact records the artifact in the ReplayCache, if one is set,
-// refusing it if it was recorded before. A type 0x0004 artifact is recorded
-// by its SourceID and MessageHandle, so that the same message cannot be
-// resolved again through another EndpointIndex; any other artifact by its
-// value. The record is kept for artifactReplayRetention, or for the issue
-// delay (see maxIssueDelay) if that is longer: the issue delay does not say
-// how long the IdP goes on resolving the artifact, and the record must not
-// lapse before the IdP stops.
+// refusing it if it was recorded before (see artifactReplayKey). The record
+// is kept for artifactReplayRetention, or for the issue delay (see
+// maxIssueDelay) if that is longer: the issue delay does not say how long
+// the IdP goes on resolving the artifact, and the record must not lapse
+// before the IdP stops.
 // It is called only once the artifact has resolved to a verified Response,
 // because anyone can make a SAMLart with the right SourceID.
-func (sp *ServiceProvider) consumeArtifact(artifactID string, artifact *samlArtifact) error {
+func (sp *ServiceProvider) consumeArtifact(artifactID string) error {
 	if sp.ReplayCache == nil {
 		return nil
 	}
-	key := artifactReplayKeyPrefix + "raw:" + artifactID
-	if artifact != nil {
-		key = artifactReplayKeyPrefix + hex.EncodeToString(artifact.SourceID[:]) + ":" + hex.EncodeToString(artifact.MessageHandle[:])
+	var idpEntityID string
+	if sp.IDPMetadata != nil {
+		idpEntityID = sp.IDPMetadata.EntityID
 	}
+	key := artifactReplayKey(artifactID, idpEntityID)
 	if err := sp.ReplayCache.Consume(key, sp.now().Add(max(artifactReplayRetention, sp.maxIssueDelay()))); err != nil {
 		return fmt.Errorf("artifact: %w", err)
 	}
