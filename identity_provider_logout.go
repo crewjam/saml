@@ -426,9 +426,17 @@ func (req *IdpLogoutRequest) sloEndpoint() (*Endpoint, error) {
 			if endpoint.Binding != HTTPRedirectBinding && endpoint.Binding != HTTPPostBinding {
 				continue
 			}
+			// A service provider may publish any number of endpoints. One
+			// that could be neither preferred nor the fallback is passed
+			// over before its location is parsed, and only one that is
+			// used is copied.
+			if endpoint.Binding != preferred && fallback != nil {
+				continue
+			}
 			if location, err := checkEndpointLocation(endpoint.Binding, logoutResponseLocation(endpoint)); err != nil || location == "" {
 				continue
 			}
+			endpoint := endpoint
 			if endpoint.Binding == preferred {
 				return &endpoint, nil
 			}

@@ -1571,16 +1571,23 @@ func (req *IdpAuthnRequest) selectACSEndpoint(match func(*IndexedEndpoint) bool)
 // has not had its locations checked, and the Location becomes the
 // Response's Destination and the action of the form that posts it.
 func (req *IdpAuthnRequest) findACSEndpoint(match func(*IndexedEndpoint) bool) (*SPSSODescriptor, *IndexedEndpoint) {
-	for _, spssoDescriptor := range req.ServiceProviderMetadata.SPSSODescriptors {
-		for _, endpoint := range spssoDescriptor.AssertionConsumerServices {
-			if _, err := checkEndpointLocation(endpoint.Binding, endpoint.Location); err != nil {
+	// A service provider may publish any number of endpoints, and a request
+	// that searches them needs no signature. So the loops index into the
+	// metadata: an endpoint is asked whether it matches before its Location
+	// is parsed, and nothing but the endpoint returned is copied.
+	descriptors := req.ServiceProviderMetadata.SPSSODescriptors
+	for i := range descriptors {
+		endpoints := descriptors[i].AssertionConsumerServices
+		for j := range endpoints {
+			if !match(&endpoints[j]) {
 				continue
 			}
-			if match(&endpoint) {
-				// Copy, so that the pointers do not alias the metadata.
-				spssoDescriptor, endpoint := spssoDescriptor, endpoint
-				return &spssoDescriptor, &endpoint
+			if _, err := checkEndpointLocation(endpoints[j].Binding, endpoints[j].Location); err != nil {
+				continue
 			}
+			// Copy, so that the pointers do not alias the metadata.
+			spssoDescriptor, endpoint := descriptors[i], endpoints[j]
+			return &spssoDescriptor, &endpoint
 		}
 	}
 	return nil, nil

@@ -98,3 +98,25 @@ func TestExtensionsRoundTrip(t *testing.T) {
 		t.Fatal("want an error")
 	}
 }
+
+// TestFirstACSCopiesOnlyTheMatch checks that a search of a service
+// provider's assertion consumer services copies the one it returns and no
+// other, whatever the number of services listed.
+func TestFirstACSCopiesOnlyTheMatch(t *testing.T) {
+	services := make([]saml.IndexedEndpoint, 10000, 10001)
+	for i := range services {
+		services[i] = saml.IndexedEndpoint{Binding: saml.HTTPArtifactBinding, Location: "https://sp.example.com/artifact", Index: i}
+	}
+	services = append(services, saml.IndexedEndpoint{Binding: saml.HTTPPostBinding, Location: "https://sp.example.com/acs", Index: len(services)})
+	md := &saml.EntityDescriptor{SPSSODescriptors: []saml.SPSSODescriptor{{AssertionConsumerServices: services}}}
+
+	allocs := testing.AllocsPerRun(1, func() {
+		d, ep := defaultACSWithBinding(md, func(binding string) bool { return binding == saml.HTTPPostBinding })
+		if ep == nil || ep.Location != "https://sp.example.com/acs" || ep == &services[len(services)-1] || d == &md.SPSSODescriptors[0] {
+			t.Errorf("got %+v", ep)
+		}
+	})
+	if allocs > 100 {
+		t.Errorf("%v allocations", allocs)
+	}
+}
