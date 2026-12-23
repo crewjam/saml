@@ -80,7 +80,11 @@ type Middleware struct {
 	//
 	// Forms are saved under the RelayState returned by the RequestTracker,
 	// which must be unique to each auth flow: a RelayStateFunc that returns
-	// a fixed value must not be used with FormReplayStore.
+	// a fixed value must not be used with FormReplayStore. A saved form is
+	// posted again only when the assertion answers the AuthnRequest of the
+	// auth flow that saved it, which is read from the InResponseTo of the
+	// assertion's bearer SubjectConfirmationData. An unsolicited assertion
+	// therefore never causes a form to be posted.
 	FormReplayStore FormReplayStore
 
 	// LogoutBinding is the binding preferred for sending logout messages to
@@ -368,6 +372,12 @@ func (m *Middleware) writePostForm(w http.ResponseWriter, scriptHash string, for
 }
 
 // CreateSessionFromAssertion is invoked by ServeHTTP when we have a new, valid SAML assertion.
+//
+// The user is sent on to the URI of the tracked request that the RelayState
+// of r names. That tracked request is forgotten, and the form saved for it
+// is posted again, only when the assertion answers it. An unsolicited
+// assertion, or one that answers a different tracked request, creates its
+// session but leaves the named request pending.
 func (m *Middleware) CreateSessionFromAssertion(w http.ResponseWriter, r *http.Request, assertion *saml.Assertion, redirectURI string) {
 	var replay *SavedForm
 	if trackedRequestIndex := r.Form.Get("RelayState"); trackedRequestIndex != "" {
@@ -385,9 +395,19 @@ func (m *Middleware) CreateSessionFromAssertion(w http.ResponseWriter, r *http.R
 				return
 			}
 		} else {
-			if err := m.RequestTracker.StopTrackingRequest(w, r, trackedRequestIndex); err != nil {
-				m.OnError(w, r, err)
-				return
+			// Nothing signs the RelayState: it is chosen by whoever posts
+			// the Response. It can therefore name a pending login of this
+			// browser that the assertion does not answer, either because
+			// the assertion answers a different one or because it is
+			// unsolicited. A login is finished, and the form saved for it
+			// handed to the user of the assertion, only by the assertion
+			// issued for that login's AuthnRequest.
+			answered := answersRequest(assertion, trackedRequest.SAMLRequestID)
+			if answered {
+				if err := m.RequestTracker.StopTrackingRequest(w, r, trackedRequestIndex); err != nil {
+					m.OnError(w, r, err)
+					return
+				}
 			}
 
 			// The tracked URI is the URL of the request that started the
@@ -400,7 +420,7 @@ func (m *Middleware) CreateSessionFromAssertion(w http.ResponseWriter, r *http.R
 				redirectURI = trackedRequest.URI
 			}
 
-			if m.FormReplayStore != nil {
+			if answered && m.FormReplayStore != nil {
 				saved, ok, err := m.FormReplayStore.TakeForm(r, trackedRequestIndex)
 				if err != nil {
 					m.OnError(w, r, err)
@@ -433,6 +453,30 @@ func (m *Middleware) CreateSessionFromAssertion(w http.ResponseWriter, r *http.R
 	}
 
 	http.Redirect(w, r, redirectURI, http.StatusFound) //nolint:gosec // redirectURI is a local tracked request URI, a local RelayState path, or the caller's default
+}
+
+// bearerMethod is the Method of a bearer SubjectConfirmation.
+const bearerMethod = "urn:oasis:names:tc:SAML:2.0:cm:bearer" //nolint:gosec // a URI, not a credential
+
+// answersRequest reports whether assertion is the answer to the AuthnRequest
+// with the ID requestID, which it is if the SubjectConfirmationData of any of
+// its bearer SubjectConfirmations carries that ID as InResponseTo
+// (saml-profiles §4.1.4.2). Only bearer confirmations count, because they are
+// the ones that ServiceProvider.ParseResponse validates. An unsolicited
+// assertion has no InResponseTo and so answers no request at all.
+func answersRequest(assertion *saml.Assertion, requestID string) bool {
+	if assertion == nil || assertion.Subject == nil || requestID == "" {
+		return false
+	}
+	for _, confirmation := range assertion.Subject.SubjectConfirmations {
+		if confirmation.Method != bearerMethod {
+			continue
+		}
+		if data := confirmation.SubjectConfirmationData; data != nil && data.InResponseTo == requestID {
+			return true
+		}
+	}
+	return false
 }
 
 // isLocalRedirect reports whether uri is an absolute path on this site, and

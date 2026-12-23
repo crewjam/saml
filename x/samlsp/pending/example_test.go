@@ -92,7 +92,11 @@ func ExampleTracker_Find_unsolicited() {
 			http.Error(w, "login failed", http.StatusForbidden)
 			return
 		}
-		tracker.Forget(w, login) // does nothing for an unsolicited login
+		// The RelayState that Find used is not signed, so an unsolicited
+		// Response can name a login in progress that it does not answer.
+		if login != nil && assertion.InResponseTo == login.ID {
+			tracker.Forget(w, login)
+		}
 		startSession(w, assertion)
 		http.Redirect(w, r, "/", http.StatusFound)
 	})
