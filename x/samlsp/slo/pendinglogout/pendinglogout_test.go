@@ -299,8 +299,9 @@ func TestTamperedCookie(t *testing.T) {
 			if _, err := tr.Find(w, r); !errors.Is(err, pendinglogout.ErrInvalid) {
 				t.Errorf("Find: %v, want ErrInvalid", err)
 			}
-			if cs := w.Result().Cookies(); len(cs) != 1 || cs[0].Name != name || cs[0].MaxAge >= 0 {
-				t.Errorf("Find did not clear the invalid slot: %v", cs)
+			// Another SP of the host may have set it.
+			if cs := w.Result().Cookies(); len(cs) != 0 {
+				t.Errorf("Find cleared the invalid slot: %v", cs)
 			}
 		})
 	}
@@ -333,6 +334,53 @@ func TestExpired(t *testing.T) {
 	}
 	if cs := w.Result().Cookies(); len(cs) != 1 || cs[0].MaxAge >= 0 {
 		t.Errorf("Find did not clear the expired slot: %v", cs)
+	}
+}
+
+// TestFindSparesOtherCookies checks that Find, given a junk response,
+// clears only an expired logout that is alone in its slot: not the cookie
+// that another SP of the host made with another key, and not a slot of
+// which the browser sends two cookies, as one of them may be a logout in
+// progress.
+func TestFindSparesOtherCookies(t *testing.T) {
+	s, _ := newService(t, spSLOURL)
+	start := time.Now()
+	at := func(d time.Duration) *pendinglogout.Tracker {
+		return newTracker(t, s, pendinglogout.WithClock(dsig.NewFakeClockAt(start.Add(d))))
+	}
+	tr := at(pendinglogout.DefaultMaxAge)
+	otherSP, err := pendinglogout.New(s, bytes.Repeat([]byte("k"), 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One RelayState, so that the three cookies share a slot and a name.
+	live, other, old := jar{}, jar{}, jar{}
+	remember(t, tr, live, "id-1", "state-1", "")
+	remember(t, otherSP, other, "id-2", "state-1", "")
+	remember(t, at(0), old, "id-3", "state-1", "")
+	for _, tc := range []struct {
+		desc    string
+		jars    []jar
+		cleared int
+	}{
+		{"an expired logout", []jar{old}, 1},
+		{"the cookie of another SP", []jar{other}, 0},
+		{"a logout in progress and the cookie of another SP", []jar{live, other}, 0},
+		{"a logout in progress and an expired one", []jar{live, old}, 0},
+		{"an expired logout and one in progress", []jar{old, live}, 0},
+		{"an expired logout and the cookie of another SP", []jar{old, other}, 0},
+	} {
+		r := jar{}.request("junk")
+		for _, j := range tc.jars {
+			j.addTo(r)
+		}
+		w := httptest.NewRecorder()
+		if _, err := tr.Find(w, r); err == nil {
+			t.Errorf("%s: Find found a logout for a junk RelayState", tc.desc)
+		}
+		if cs := w.Result().Cookies(); len(cs) != tc.cleared {
+			t.Errorf("%s: Find cleared %v, want %d cookies", tc.desc, cs, tc.cleared)
+		}
 	}
 }
 

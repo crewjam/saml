@@ -137,8 +137,9 @@ var (
 	// LogoutResponse whose Version is not 2.0, a RequestedAuthnContext
 	// Comparison other than "exact" when
 	// ValidateAuthnContextClassRef is set and AuthnContextClassRefComparator
-	// is not, or, with RejectUnknownConditions, an assertion whose Conditions
-	// has a condition this package does not understand.
+	// is not, with RejectUnknownConditions, an assertion whose Conditions
+	// has a condition this package does not understand, or, with
+	// RejectCBCEncryption, an element encrypted with a CBC block cipher.
 	ErrUnsupported = errors.New("saml: not supported")
 
 	// ErrRelayStateTooLong is returned, when ServiceProvider or

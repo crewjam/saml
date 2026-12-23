@@ -61,8 +61,9 @@ func (s *Server) InvalidateSession(w http.ResponseWriter, r *http.Request, req *
 			s.expireSessionCookie(w, r)
 			return nil
 		case errors.Is(err, ErrNotFound):
-			// The session is already gone; drop the stale cookie.
-			s.expireSessionCookie(w, r)
+			// The session is already gone. Its stale cookie is not expired:
+			// when no session is ended, nothing may be set on w (see
+			// saml.SessionInvalidator).
 		case err != nil:
 			return err
 		}

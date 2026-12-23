@@ -105,7 +105,9 @@ func login(w http.ResponseWriter, r *http.Request) {
 		err = tracker.Remember(w, msg, "")
 	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		// Log the error; the client only gets a fixed text.
+		log.Printf("cannot start login: %v", err)
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
 	msg.Write(w)
@@ -271,15 +273,16 @@ An identity provider's back-channel requests, to the SOAP endpoints in service p
 
 ### Hardening
 
-The `saml.ServiceProvider` that `x/samlsp` builds turns on checks that the core package leaves off for compatibility. It validates the authentication context, and refuses unknown conditions, AES-CBC encrypted assertions in unsigned Responses, SHA-1 signatures, RSA keys smaller than 2048 bits, expired IDP metadata, non-standard artifacts, and requests whose RelayState is longer than the 80 bytes the bindings allow.
+The `saml.ServiceProvider` that `x/samlsp` builds turns on checks that the core package leaves off for compatibility. It validates the authentication context, and refuses unknown conditions, AES-CBC encryption, SHA-1 signatures, RSA keys smaller than 2048 bits, expired IDP metadata, non-standard artifacts, and requests whose RelayState is longer than the 80 bytes the bindings allow.
 
 Each accepted assertion and resolved artifact (and, with `x/samlsp/slo`, each logout request and logout response) is recorded until it expires, and refused if it comes again. By default the record is kept in memory, in a `replay.Memory` (`github.com/crewjam/saml/x/samlsp/replay`), which protects a single process; pass `samlsp.WithReplayState` a record that all processes share when there are several.
 
-Some IDPs need a check relaxed. Microsoft Entra ID with token encryption, and Okta with an encrypted assertion, sign the assertion but not the Response, and encrypt with AES-CBC; older IDPs sign with SHA-1. Relax only the check the IDP needs:
+Some IDPs need a check relaxed. Microsoft Entra ID with token encryption, and Okta with an encrypted assertion, sign the assertion but not the Response, and encrypt with AES-CBC; older IDPs sign with SHA-1. Have the IDP encrypt with AES-GCM if it can. If not, and no other IDP encrypts to the same key, relax the checks it needs (with several IDPs on one key, one could read what another encrypted):
 
 ```golang
 config, err := samlsp.New(entityID, idp, samlsp.WithSigningKey(key, cert),
 	samlsp.WithServiceProvider(func(sp *saml.ServiceProvider) {
+		sp.RejectCBCEncryption = false         // the only IDP that encrypts to this key
 		sp.RequireSignedResponseForCBC = false // this IDP signs only assertions
 	}))
 ```
@@ -316,7 +319,7 @@ When a service provider sends a `LogoutRequest`, `ServeSLO`:
    }
    ```
 
-   The request may name several `SessionIndex` values; `MatchesSession` matches a session with any of them. A request may identify the principal with an `EncryptedID` instead of a NameID: it is decrypted with `Key`, if it is an RSA key, then with each of `DecryptionKeys`, and `req.Request.NameID` is set to the NameID it holds. An `EncryptedID` encrypted with AES-CBC is refused unless `AcceptCBCEncryptedID` is set: CBC does not authenticate the ciphertext, so a service provider could otherwise learn the NameID in another one's `EncryptedID` from how the IdP answers modified copies of it. The metadata publishes `EncryptionCertificate` (or `Certificate`) as the key to encrypt to; keep the previous key in `DecryptionKeys` while rotating it. A principal identified by a `BaseID` is refused unless `AcceptLogoutRequestBaseID` is set, in which case `req.Request.BaseID` holds it and the `SessionInvalidator` must interpret it.
+   The request may name several `SessionIndex` values; `MatchesSession` matches a session with any of them. A request may identify the principal with an `EncryptedID` instead of a NameID: it is decrypted with `Key`, if it is an RSA key, then with each of `DecryptionKeys`, and `req.Request.NameID` is set to the NameID it holds. An `EncryptedID` encrypted with AES-CBC is refused unless `AcceptCBCEncryptedID` is set: CBC does not authenticate the ciphertext, so a service provider could otherwise learn the NameID in another one's `EncryptedID` from how the IdP answers modified copies of it. The metadata publishes `EncryptionCertificate` (or `Certificate`) as the key to encrypt to; keep the previous key in `DecryptionKeys` while rotating it. A principal identified by a `BaseID` is refused unless `AcceptLogoutRequestBaseID` is set, in which case `req.Request.BaseID` holds it and the `SessionInvalidator` must interpret it; when the `SessionProvider` is a `SessionParticipantTracker` too (below), no session is ended for such a request and the answer is `Responder`, because the participants of the sessions a `BaseID` names cannot be found.
 
 1. sends a `LogoutResponse`, signed with the IdP's key (SHA-256 unless `SignatureMethod` says otherwise), to the service provider's `SingleLogoutService`, preferring the binding the request came with, and passes back the `RelayState`. Its status is `Success`, or `Responder` if the session could not be ended or the `SessionProvider` is not a `SessionInvalidator`.
 

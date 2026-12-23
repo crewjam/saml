@@ -228,7 +228,12 @@ type ServiceProvider struct {
 	MetadataOmitValidUntil bool
 
 	// ForceAuthn allows you to force re-authentication of users even if the user
-	// has a SSO session at the IdP.
+	// has a SSO session at the IdP. All it does is set ForceAuthn in the
+	// AuthnRequest: the IdP may ignore it, and it can be deleted from an
+	// unsigned request while the browser carries it. ParseResponse does not
+	// check when the user was authenticated. To enforce it, check the
+	// AuthnInstant of the assertion's AuthnStatements, as samlsp.Middleware
+	// does.
 	ForceAuthn *bool
 
 	// RequestedAuthnContext allow you to specify the requested authentication
@@ -273,7 +278,10 @@ type ServiceProvider struct {
 	DefaultRedirectURI string
 
 	// SignatureVerifier, if non-nil, allows you to implement an alternative way
-	// to verify signatures.
+	// to verify signatures. Only XML signatures are passed to it. The detached
+	// signature of the HTTP-Redirect and HTTP-POST-SimpleSign bindings (the
+	// SigAlg and Signature parameters) cannot be put to the verifier, so a
+	// message signed that way is refused for as long as this is set.
 	SignatureVerifier SignatureVerifier
 
 	// SignatureMethod, if non-empty, authentication requests will be signed.
@@ -385,6 +393,24 @@ type ServiceProvider struct {
 	// Response or to encrypt with AES-GCM.
 	RequireSignedResponseForCBC bool
 
+	// RejectCBCEncryption, if true, makes the SP refuse to decrypt any
+	// EncryptedAssertion, EncryptedID or EncryptedAttribute whose
+	// EncryptedData names a CBC block cipher, no matter who signed the
+	// message it arrived in. The refusal matches ErrUnsupported, and
+	// happens before any decryption. Metadata then leaves the CBC ciphers
+	// out of the EncryptionMethods of the encryption key.
+	//
+	// A signature tells who sent a ciphertext, not who produced it, and
+	// anyone can reorder and mask the blocks of a CBC ciphertext. So when
+	// IdPs that do not trust each other all encrypt to the same decryption
+	// key, one of them can take ciphertext that another produced, rearrange
+	// it, send it in messages that it signs itself, and work out the
+	// plaintext from how the SP answers and how long it takes.
+	// RequireSignedResponseForCBC does not prevent that. An SP with several
+	// IdPs must set this, or give each IdP a decryption key of its own
+	// (EncryptionKey).
+	RejectCBCEncryption bool
+
 	// ValidateUnknownConditions, if set, decides an assertion whose
 	// Conditions has child elements this package does not understand (see
 	// RejectUnknownConditions), whatever RejectUnknownConditions says:
@@ -452,7 +478,8 @@ type ServiceProvider struct {
 	// MaxIssueDelay, if not zero, replaces the package-level MaxIssueDelay
 	// for this ServiceProvider: the longest allowed time between a
 	// message's IssueInstant and its receipt, which also bounds how long
-	// replay records are kept.
+	// replay records are kept (all but the record of a resolved artifact,
+	// see ReplayCache).
 	MaxIssueDelay time.Duration
 
 	// IgnoreCertificateExpiry, if true, disables the check that the IDP's
@@ -520,10 +547,15 @@ type ServiceProvider struct {
 	// It also records each artifact ParseResponse resolves, once the IdP
 	// has resolved it to a verified Response, and refuses an artifact it has
 	// already recorded (saml-bindings-2.0-os §3.6.5.2: an artifact is
-	// resolved only once). A
-	// type 0x0004 artifact is recorded under "Artifact:" followed by the hex
-	// SourceID, a colon and the hex MessageHandle; any other artifact under
-	// "Artifact:raw:" followed by its value.
+	// resolved only once). A type 0x0004 artifact is recorded under
+	// "Artifact:" followed by the hex SourceID of the IdP, a colon and the
+	// hex MessageHandle, however it is spelled; any other artifact under
+	// "Artifact:raw:" followed by its value without base64 padding. An
+	// artifact carries no time,
+	// and how long it stays resolvable is up to the IdP, so its record is
+	// kept for ten minutes (or MaxIssueDelay, if that is longer) rather than
+	// the few minutes the record of an assertion is kept: size a bounded
+	// cache for that.
 	ReplayCache AssertionReplayCache
 
 	// RequireStandardArtifacts, if true, makes ParseResponse refuse a
@@ -550,6 +582,15 @@ type ServiceProvider struct {
 	// EncryptLogoutRequestNameID). Set it when the IDP requires it, or so
 	// that the NameID is not disclosed to the browser.
 	EncryptLogoutNameID bool
+
+	// RequireLogoutSessionIndex, if true, makes MakeLogoutRequest,
+	// MakeRedirectLogoutRequest, MakePostLogoutRequest,
+	// MakeSimpleSignLogoutRequest and MakeSOAPLogoutRequest return an error,
+	// matching ErrMissingElement, instead of a LogoutRequest without a
+	// SessionIndex. A service provider must send at least one
+	// (saml-profiles §4.4.4.1); see WithSessionIndexes. If false, such a
+	// request is made: some IdPs send no SessionIndex at login.
+	RequireLogoutSessionIndex bool
 
 	// LogoutNameIDEncrypter, if set, encrypts the NameID of LogoutRequests
 	// for the IDP (see EncryptLogoutNameID). It is passed the IDP's
@@ -749,8 +790,9 @@ func (sp *ServiceProvider) Metadata() *EntityDescriptor {
 			// In order of preference. AES-GCM comes first: CBC has no
 			// integrity check, so a sender of modified ciphertexts can learn
 			// about the plaintext from whether it decrypts to valid XML. CBC
-			// stays listed for IdPs that cannot use GCM.
-			EncryptionMethods: sp.AlgorithmPolicy.encryptionMethods([]EncryptionMethod{
+			// stays listed for IdPs that cannot use GCM, except when
+			// RejectCBCEncryption would refuse it anyway.
+			EncryptionMethods: sp.AlgorithmPolicy.encryptionMethods(slices.DeleteFunc([]EncryptionMethod{
 				{Algorithm: xmlenc.AES256GCM.Algorithm()},
 				{Algorithm: xmlenc.AES128GCM.Algorithm()},
 				{Algorithm: xmlenc.AES192GCM.Algorithm()},
@@ -759,7 +801,9 @@ func (sp *ServiceProvider) Metadata() *EntityDescriptor {
 				{Algorithm: "http://www.w3.org/2001/04/xmlenc#aes256-cbc"},
 				{Algorithm: "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"},
 				{Algorithm: "http://www.w3.org/2009/xmlenc11#rsa-oaep"},
-			}),
+			}, func(method EncryptionMethod) bool {
+				return sp.RejectCBCEncryption && cbcAlgorithms[method.Algorithm]
+			})),
 		})
 	}
 
@@ -1141,9 +1185,19 @@ func (sp *ServiceProvider) makeArtifactResolveRequest(artifactID, destination st
 // MakeAuthenticationRequest produces a new AuthnRequest object to send to the idpURL
 // that uses the specified binding (HTTPRedirectBinding or HTTPPostBinding)
 func (sp *ServiceProvider) MakeAuthenticationRequest(idpURL string, binding string, resultBinding string) (*AuthnRequest, error) {
-
-	allowCreate := true
 	nameIDFormat := sp.nameIDFormat()
+	nameIDPolicy := &NameIDPolicy{
+		// TODO(ross): figure out exactly policy we need
+		// urn:mace:shibboleth:1.0:nameIdentifier
+		// urn:oasis:names:tc:SAML:2.0:nameid-format:transient
+		Format: &nameIDFormat,
+	}
+	// AllowCreate must not be used with transient NameIDs, and should
+	// otherwise be true (saml-core §3.4.1.1, as amended by erratum E14).
+	if nameIDFormat != string(TransientNameIDFormat) {
+		allowCreate := true
+		nameIDPolicy.AllowCreate = &allowCreate
+	}
 	req := AuthnRequest{
 		AssertionConsumerServiceURL: sp.AcsURL.String(),
 		Destination:                 idpURL,
@@ -1155,13 +1209,7 @@ func (sp *ServiceProvider) MakeAuthenticationRequest(idpURL string, binding stri
 			Format: "urn:oasis:names:tc:SAML:2.0:nameid-format:entity",
 			Value:  firstSet(sp.EntityID, sp.MetadataURL.String()),
 		},
-		NameIDPolicy: &NameIDPolicy{
-			AllowCreate: &allowCreate,
-			// TODO(ross): figure out exactly policy we need
-			// urn:mace:shibboleth:1.0:nameIdentifier
-			// urn:oasis:names:tc:SAML:2.0:nameid-format:transient
-			Format: &nameIDFormat,
-		},
+		NameIDPolicy:          nameIDPolicy,
 		ForceAuthn:            sp.ForceAuthn,
 		RequestedAuthnContext: sp.RequestedAuthnContext,
 		Scoping:               sp.Scoping,
@@ -1659,7 +1707,7 @@ func (sp *ServiceProvider) handleArtifactRequest(ctx context.Context, artifactID
 	// with this one, is still refused: by the IdP, which returns the message
 	// only once (saml-bindings-2.0-os §3.6.5.2), by the ReplayCache record
 	// of the assertion, and by this record.
-	if err := sp.consumeArtifact(artifactID, artifact); err != nil {
+	if err := sp.consumeArtifact(artifactID); err != nil {
 		retErr.PrivateErr = classify(err, ErrArtifactResolution)
 		return nil, retErr
 	}
@@ -2201,6 +2249,15 @@ func (sp *ServiceProvider) checkCBCIntegrity(encryptedEl *etree.Element, respons
 	if !sp.RequireSignedResponseForCBC || responseAuthenticated {
 		return nil
 	}
+	if algorithm := cbcAlgorithm(encryptedEl); algorithm != "" {
+		return classify(fmt.Errorf("the Response is not signed, and RequireSignedResponseForCBC refuses to decrypt an EncryptedAssertion encrypted with %s", algorithm), ErrInvalidSignature)
+	}
+	return nil
+}
+
+// cbcAlgorithm returns the CBC block cipher that an EncryptedData child of
+// encryptedEl says it is encrypted with, or "" if none names one.
+func cbcAlgorithm(encryptedEl *etree.Element) string {
 	for _, encryptedDataEl := range encryptedEl.ChildElements() {
 		if encryptedDataEl.Tag != "EncryptedData" {
 			continue
@@ -2210,11 +2267,11 @@ func (sp *ServiceProvider) checkCBCIntegrity(encryptedEl *etree.Element, respons
 				continue
 			}
 			if algorithm := methodEl.SelectAttrValue("Algorithm", ""); cbcAlgorithms[algorithm] {
-				return classify(fmt.Errorf("the Response is not signed, and RequireSignedResponseForCBC refuses to decrypt an EncryptedAssertion encrypted with %s", algorithm), ErrInvalidSignature)
+				return algorithm
 			}
 		}
 	}
-	return nil
+	return ""
 }
 
 func (sp *ServiceProvider) parseEncryptedAssertion(encryptedAssertionEl *etree.Element, possibleRequestIDs []string, now time.Time, signatureRequirement signatureRequirement) (*Assertion, error) {
@@ -2229,6 +2286,11 @@ func (sp *ServiceProvider) parseEncryptedAssertion(encryptedAssertionEl *etree.E
 }
 
 func (sp *ServiceProvider) decryptElement(encryptedEl *etree.Element) (*etree.Element, error) {
+	if sp.RejectCBCEncryption {
+		if algorithm := cbcAlgorithm(encryptedEl); algorithm != "" {
+			return nil, classify(fmt.Errorf("it is encrypted with %s, which RejectCBCEncryption refuses to decrypt", algorithm), ErrUnsupported)
+		}
+	}
 	keys := make([]namedDecryptionKey, 0, 1+len(sp.DecryptionKeys))
 	if sp.EncryptionKey != nil {
 		keys = append(keys, namedDecryptionKey{"EncryptionKey", sp.EncryptionKey})
@@ -3285,6 +3347,20 @@ func (sp *ServiceProvider) SignLogoutRequest(req *LogoutRequest) error {
 // option is applied before the request is signed.
 type LogoutRequestOption func(*LogoutRequest)
 
+// WithNameID sets the NameID of a LogoutRequest to nameID, as it is, with its
+// Format and qualifiers. Pass the NameID of the assertion the IDP issued at
+// login: the one in the request must match it (saml-profiles-2.0-os
+// §4.4.4.1, saml-core-2.0-os §3.3.4). Without this option, only the value
+// given to MakeLogoutRequest is known, and the request has the Format this
+// service provider is configured to ask for (AuthnNameIDFormat), which may
+// not be the one the IDP issued. It replaces that value too.
+func WithNameID(nameID NameID) LogoutRequestOption {
+	return func(req *LogoutRequest) {
+		id := nameID
+		req.NameID = &id
+	}
+}
+
 // WithSessionIndex sets the SessionIndex element of a LogoutRequest, which
 // identifies the session at the IDP to terminate (saml-core-2.0-os section
 // 3.7.1). The value is typically the SessionIndex attribute of the
@@ -3320,6 +3396,11 @@ func WithSessionIndexes(sessionIndexes ...string) LogoutRequestOption {
 // MakeLogoutRequest produces a new LogoutRequest object for idpURL. If
 // sp.SignatureMethod is set, the request carries an enveloped XML signature,
 // which is what the HTTP-POST binding uses.
+//
+// The Single Logout profile (saml-profiles-2.0-os §4.4.4.1) requires the
+// request to name the user as the IDP did at login, and to carry at least one
+// SessionIndex: pass WithNameID and WithSessionIndexes with the NameID and the
+// SessionIndexes of the assertion. See also RequireLogoutSessionIndex.
 func (sp *ServiceProvider) MakeLogoutRequest(idpURL, nameID string, opts ...LogoutRequestOption) (*LogoutRequest, error) {
 	req, err := sp.makeLogoutRequest(idpURL, nameID, opts...)
 	if err != nil {
@@ -3360,12 +3441,24 @@ func (sp *ServiceProvider) makeUnsignedLogoutRequest(idpURL, nameID string, opts
 // encrypted if sp.EncryptLogoutNameID is set.
 func (sp *ServiceProvider) makeLogoutRequest(idpURL, nameID string, opts ...LogoutRequestOption) (*LogoutRequest, error) {
 	req := sp.makeUnsignedLogoutRequest(idpURL, nameID, opts...)
+	if err := sp.checkLogoutSessionIndex(req); err != nil {
+		return nil, err
+	}
 	if sp.EncryptLogoutNameID {
 		if err := sp.EncryptLogoutRequestNameID(req); err != nil {
 			return nil, err
 		}
 	}
 	return req, nil
+}
+
+// checkLogoutSessionIndex returns an error if req has no SessionIndex and
+// RequireLogoutSessionIndex is set.
+func (sp *ServiceProvider) checkLogoutSessionIndex(req *LogoutRequest) error {
+	if sp.RequireLogoutSessionIndex && len(req.AllSessionIndexes()) == 0 {
+		return classify(errors.New("cannot make a logout request without a SessionIndex: RequireLogoutSessionIndex is set"), ErrMissingElement)
+	}
+	return nil
 }
 
 // EncryptLogoutRequestNameID replaces the NameID of req with a

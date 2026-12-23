@@ -174,7 +174,8 @@ func parseSimpleSignRequest(req *http.Request, messageParam string) (*simpleSign
 // certificate is taken from the KeyInfo form control and must match the
 // configured fingerprint, as for XML signatures. Otherwise the KeyInfo
 // control is ignored: the signature is only ever checked against trusted
-// certificates.
+// certificates. If a SignatureVerifier is set the signature is refused, just
+// as on HTTP-Redirect (see errSignatureVerifierDetached).
 func (sp *ServiceProvider) verifySimpleSignSignature(m *simpleSignMessage) error {
 	if err := sp.signaturePolicy().checkSigAlg(m.SigAlg); err != nil {
 		return err
@@ -195,6 +196,9 @@ func (sp *ServiceProvider) verifySimpleSignSignature(m *simpleSignMessage) error
 // simpleSignCerts returns the IDP certificates that may have produced the
 // SimpleSign signature of m.
 func (sp *ServiceProvider) simpleSignCerts(m *simpleSignMessage) ([]*x509.Certificate, error) {
+	if sp.SignatureVerifier != nil {
+		return nil, errSignatureVerifierDetached
+	}
 	if sp.IDPMetadata != nil && sp.IDPCertificate == nil &&
 		sp.IDPCertificateFingerprint != nil && sp.IDPCertificateFingerprintAlgorithm != nil {
 		return sp.simpleSignCertByFingerprint(m)

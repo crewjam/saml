@@ -16,7 +16,7 @@ type QueryOption interface {
 type queryOptions struct {
 	attributes []saml.Attribute
 	sp         []ServiceProviderOption
-	idp        MetadataFunc
+	idp        *IdentityProviderOption
 }
 
 type queryOptionFunc func(*queryOptions)
@@ -64,7 +64,7 @@ func (c *Config) QueryAttributes(ctx context.Context, nameID saml.NameID, opts .
 			opt.applyQuery(&o)
 		}
 	}
-	ctx = IdentityProviderContext(ctx, o.idp)
+	ctx = optionContext(ctx, o.idp)
 	sp, err := c.serviceProvider(ctx, o.sp)
 	if err != nil {
 		return nil, err

@@ -109,6 +109,67 @@ func TestNoIdentityProvider(t *testing.T) {
 	}
 }
 
+// TestNilIdentityProvider checks that naming a nil MetadataFunc for a call,
+// as an application does for a tenant that has no IdP, makes the call fail.
+// It must use neither the MetadataFunc passed to New nor an IdP that the
+// context names already.
+func TestNilIdentityProvider(t *testing.T) {
+	ti := newTestIDP(t)
+	cfg := newTestConfig(t, ti)
+	ctx := t.Context()
+	msg, err := cfg.AuthnRequest(ctx, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acs := login(t, ti, msg)
+	none := samlsp.WithIdentityProvider(nil)
+	named := samlsp.IdentityProviderContext(ctx, staticIDP(ti))
+
+	for name, call := range map[string]func() error{
+		"AuthnRequest": func() error { _, err := cfg.AuthnRequest(ctx, "s", none); return err },
+		"ParseResponse": func() error {
+			_, err := cfg.ParseResponse(ctx, acs, samlsp.WithRequestID(msg.ID), none)
+			return err
+		},
+		"QueryAttributes": func() error {
+			_, err := cfg.QueryAttributes(ctx, saml.NameID{Value: "alice"}, none)
+			return err
+		},
+		"Prepare": func() error { _, _, err := cfg.Prepare(ctx, none); return err },
+		"zero IdentityProviderOption": func() error {
+			_, err := cfg.AuthnRequest(ctx, "s", samlsp.IdentityProviderOption{})
+			return err
+		},
+		"after another option": func() error {
+			_, err := cfg.AuthnRequest(ctx, "s", samlsp.WithIdentityProvider(staticIDP(ti)), none)
+			return err
+		},
+		"option in a context that names an IdP": func() error { _, err := cfg.AuthnRequest(named, "s", none); return err },
+		"IdentityProviderContext": func() error {
+			_, err := cfg.ServiceProvider(samlsp.IdentityProviderContext(ctx, nil))
+			return err
+		},
+		"IdentityProviderContext in a context that names an IdP": func() error {
+			_, err := cfg.ServiceProvider(samlsp.IdentityProviderContext(named, nil))
+			return err
+		},
+	} {
+		if err := call(); !errors.Is(err, samlsp.ErrNoIdentityProvider) {
+			t.Errorf("%s: err = %v, want ErrNoIdentityProvider", name, err)
+		}
+	}
+
+	// Leaving the option out still means the IdP passed to New, and an
+	// option that comes after a nil one takes its place. The Response is
+	// parsed here, last, because it is accepted only once.
+	if _, err := cfg.AuthnRequest(ctx, "s", none, samlsp.WithIdentityProvider(staticIDP(ti))); err != nil {
+		t.Error(err)
+	}
+	if _, err := cfg.ParseResponse(ctx, acs, samlsp.WithRequestID(msg.ID)); err != nil {
+		t.Error(err)
+	}
+}
+
 // An ACS that accepts IdP-initiated logins for many tenants finds the
 // tenant of an unsolicited Response by its Issuer, then verifies the
 // Response against that tenant's IdP.

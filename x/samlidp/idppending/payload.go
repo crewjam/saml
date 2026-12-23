@@ -1,6 +1,8 @@
 package idppending
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"strings"
 	"time"
 
@@ -10,7 +12,8 @@ import (
 
 // payload is what a cookie holds: a samlidp.AuthnRequest, kept small with
 // short names, empty fields left out and common URI prefixes abbreviated
-// (see squeeze), and the handle's random value and the expiry.
+// (see squeeze), with the handle's random value, the expiry and a tag of
+// the IdP whose Tracker remembered it.
 //
 // Every field of the AuthnRequest is kept, since each bears on the
 // Response: those that Response reads to make it, those it copies into
@@ -20,6 +23,7 @@ import (
 type payload struct {
 	Token   string `json:"k"`
 	Expires int64  `json:"z"`
+	IDP     string `json:"d"` // idpTag of the IdP that remembered the request
 
 	ID                             string   `json:"i,omitempty"`
 	ServiceProvider                string   `json:"s"`
@@ -64,6 +68,14 @@ type nameID struct {
 	Format          string `json:"f,omitempty"`
 	SPProvidedID    string `json:"p,omitempty"`
 	Value           string `json:"v"`
+}
+
+// idpTag returns what a cookie names an IdP by: the first 96 bits of the
+// SHA-256 of entityID, its entity ID, which are shorter than most entity
+// IDs and of the same length for all.
+func idpTag(entityID string) string {
+	sum := sha256.Sum256([]byte(entityID))
+	return base64.RawURLEncoding.EncodeToString(sum[:12])
 }
 
 // prefixes are the URI prefixes that squeeze abbreviates as "~" and a
@@ -132,7 +144,8 @@ func unsqueezeAll(s []string) ([]string, bool) {
 	return out, true
 }
 
-// compact returns the payload that keeps req, without Token and Expires.
+// compact returns the payload that keeps req, without Token, Expires and
+// IDP, which Remember sets.
 func compact(req *samlidp.AuthnRequest) payload {
 	p := payload{
 		ID:                             req.ID,

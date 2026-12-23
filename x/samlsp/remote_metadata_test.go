@@ -265,6 +265,19 @@ func TestMDQMetadata(t *testing.T) {
 	if _, err := g(t.Context()); err == nil {
 		t.Error("metadata for another entity was accepted")
 	}
+
+	// The service is not asked for an entityID that a server could
+	// resolve to a document outside baseURL/entities.
+	hits := s.hits.Load()
+	for _, id := range []string{"https://idp.example.com/../../metadata", "../metadata", `..\metadata`, "./metadata", ".."} {
+		h := MDQMetadata(s.URL, id, WithHTTPClient(s.Client()))
+		if _, err := h(t.Context()); err == nil || !strings.Contains(err.Error(), "path segment") {
+			t.Errorf("%s: err = %v", id, err)
+		}
+	}
+	if n := s.hits.Load() - hits; n != 0 {
+		t.Errorf("%d fetches for entityIDs with dot segments, want none", n)
+	}
 }
 
 // WithClock and WithHTTPClient work both for New and for the metadata

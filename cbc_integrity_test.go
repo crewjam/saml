@@ -174,3 +174,79 @@ func TestRequireSignedResponseForCBCAttributeQuery(t *testing.T) {
 		assert.Check(t, is.Len(result.Assertions, 1))
 	})
 }
+
+// The IdP's signature on a Response tells who sent the ciphertext in it,
+// not who produced it. With RejectCBCEncryption, CBC ciphertext is therefore
+// refused even in a Response that the IdP signed, and before any of it is
+// decrypted.
+func TestRejectCBCEncryption(t *testing.T) {
+	e := spcovSetup(t)
+	assert.Check(t, !e.sp.RejectCBCEncryption)
+	e.sp.RejectCBCEncryption = true
+
+	signedResponseWith := func(t *testing.T, encrypted *etree.Element) *etree.Element {
+		t.Helper()
+		return e.idpSign(t, unsignedResponseWith(e, encrypted))
+	}
+	assertRefused := func(t *testing.T, err error) {
+		t.Helper()
+		assert.Check(t, errors.Is(err, ErrUnsupported), "%v", err)
+		assert.Check(t, is.ErrorContains(err, "RejectCBCEncryption"))
+	}
+
+	for _, algorithm := range []string{
+		xmlenc.AES128CBC.Algorithm(),
+		xmlenc.AES192CBC.Algorithm(),
+		xmlenc.AES256CBC.Algorithm(),
+		xmlenc.TripleDES.Algorithm(),
+	} {
+		t.Run("signed Response, refused before decrypting "+algorithm, func(t *testing.T) {
+			_, err := e.cbcParse(t, e.sp, signedResponseWith(t, e.cbcGarbage(t, algorithm)))
+			assertRefused(t, spcovPrivateErr(t, err))
+		})
+	}
+
+	t.Run("signed Response, CBC EncryptedAssertion, refused", func(t *testing.T) {
+		encrypted := e.encryptedAssertion(t, spcovSerialize(t, e.assertion().Element()))
+		_, err := e.cbcParse(t, e.sp, signedResponseWith(t, encrypted))
+		assertRefused(t, spcovPrivateErr(t, err))
+	})
+
+	t.Run("signed Response, CBC EncryptedID, refused", func(t *testing.T) {
+		r := e.response()
+		r.Assertion = e.eidAssertion(t, eidNameID)
+		_, err := e.cbcParse(t, e.sp, e.idpSign(t, r.Element()))
+		assertRefused(t, spcovPrivateErr(t, err))
+	})
+
+	t.Run("LogoutRequest, CBC EncryptedID, refused", func(t *testing.T) {
+		req := &LogoutRequest{EncryptedID: e.encryptedID(t, eidNameID)}
+		assertRefused(t, resolveLogoutRequestNameID(req, e.sp.decryptElement, false))
+	})
+
+	t.Run("signed Response, AES-GCM, accepted", func(t *testing.T) {
+		encrypted := e.cbcGCMEncryptedAssertion(t, spcovSerialize(t, e.assertion().Element()))
+		assertion, err := e.cbcParse(t, e.sp, signedResponseWith(t, encrypted))
+		assert.NilError(t, err)
+		assert.Check(t, is.Equal("alice@example.com", assertion.Subject.NameID.Value))
+	})
+}
+
+// An SP that refuses CBC does not offer it to IdPs in its metadata.
+func TestRejectCBCEncryptionMetadata(t *testing.T) {
+	e := spcovSetup(t)
+	listsCBC := func(sp *ServiceProvider) bool {
+		_, methods, err := encryptionKey(sp.Metadata().SPSSODescriptors[0].KeyDescriptors)
+		assert.NilError(t, err)
+		assert.Check(t, is.Equal(xmlenc.AES256GCM.Algorithm(), methods[0].Algorithm))
+		for _, method := range methods {
+			if cbcAlgorithms[method.Algorithm] {
+				return true
+			}
+		}
+		return false
+	}
+	assert.Check(t, listsCBC(e.sp))
+	e.sp.RejectCBCEncryption = true
+	assert.Check(t, !listsCBC(e.sp))
+}

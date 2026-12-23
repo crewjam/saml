@@ -94,11 +94,10 @@ func specProfServeSPMetadata(test *IdentityProviderTest, md *EntityDescriptor) {
 
 // saml-profiles §4.1.4.1: "The <Issuer> element MUST be present and MUST
 // contain the unique identifier of the requesting service provider; the Format
-// attribute MUST be omitted or have a value of ...:nameid-format:entity." and
-// "If the service provider wishes to permit the identity provider to establish
-// a new identifier for the principal if none exists, it MUST include a
-// <NameIDPolicy> element with the AllowCreate attribute set to "true"." The
-// request "MUST NOT contain any <SubjectConfirmation> elements".
+// attribute MUST be omitted or have a value of ...:nameid-format:entity." The
+// request "MUST NOT contain any <SubjectConfirmation> elements". Erratum E14
+// removed the rule that NameIDPolicy have AllowCreate="true", and forbids
+// AllowCreate with the transient format, the default.
 func TestSpecProfile_4_1_4_1_AuthnRequestIssuerAndNameIDPolicy(t *testing.T) {
 	e := spcovSetup(t)
 	for _, entityID := range []string{"", "urn:example:sp"} {
@@ -106,8 +105,8 @@ func TestSpecProfile_4_1_4_1_AuthnRequestIssuerAndNameIDPolicy(t *testing.T) {
 		req, err := e.sp.MakeAuthenticationRequest("https://idp.example.com/sso/redirect", HTTPRedirectBinding, HTTPPostBinding)
 		assert.NilError(t, err)
 		specProfAssertIssuer(t, req.Issuer, e.sp.Metadata().EntityID)
-		assert.Assert(t, req.NameIDPolicy != nil && req.NameIDPolicy.AllowCreate != nil)
-		assert.Check(t, *req.NameIDPolicy.AllowCreate)
+		assert.Assert(t, req.NameIDPolicy != nil)
+		assert.Check(t, req.NameIDPolicy.AllowCreate == nil)
 		assert.Check(t, req.Subject == nil || len(req.Subject.SubjectConfirmations) == 0)
 	}
 }

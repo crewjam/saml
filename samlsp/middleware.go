@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/beevik/etree"
 
 	"github.com/crewjam/saml"
+	"github.com/crewjam/saml/internal/timelimit"
 )
 
 // Middleware implements middleware than allows a web application
@@ -80,7 +83,11 @@ type Middleware struct {
 	//
 	// Forms are saved under the RelayState returned by the RequestTracker,
 	// which must be unique to each auth flow: a RelayStateFunc that returns
-	// a fixed value must not be used with FormReplayStore.
+	// a fixed value must not be used with FormReplayStore. A saved form is
+	// posted again only when the assertion answers the AuthnRequest of the
+	// auth flow that saved it, which is read from the InResponseTo of the
+	// assertion's bearer SubjectConfirmationData. An unsolicited assertion
+	// therefore never causes a form to be posted.
 	FormReplayStore FormReplayStore
 
 	// LogoutBinding is the binding preferred for sending logout messages to
@@ -160,6 +167,14 @@ func (m *Middleware) ServeMetadata(w http.ResponseWriter, _ *http.Request) {
 }
 
 // ServeACS handles requests for the SAML ACS endpoint.
+//
+// When ServiceProvider.ForceAuthn is set, an assertion is refused, with an
+// error matching ErrAuthnTooOld, if its AuthnInstant lies further back than
+// a request can have been tracked for, plus the clock skew: the IdP then
+// answered from an authentication it did not make for this login. A
+// CookieRequestTracker tracks a request for its MaxAge; any other
+// RequestTracker is taken to track it for DefaultTrackedRequestMaxAge. The
+// same limit applies to IdP-initiated logins.
 func (m *Middleware) ServeACS(w http.ResponseWriter, r *http.Request) {
 	err := r.ParseForm()
 	if err != nil {
@@ -183,12 +198,80 @@ func (m *Middleware) ServeACS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := m.checkForcedAuthn(assertion); err != nil {
+		m.OnError(w, r, err)
+		return
+	}
+
 	if handlerErr := m.AssertionHandler.HandleAssertion(assertion); handlerErr != nil {
 		m.OnError(w, r, handlerErr)
 		return
 	}
 
 	m.CreateSessionFromAssertion(w, r, assertion, m.ServiceProvider.DefaultRedirectURI)
+}
+
+// ErrAuthnTooOld is what ServeACS passes to OnError, wrapped in a
+// *saml.InvalidResponseError, when the AuthnInstant of an assertion is older
+// than ServiceProvider.ForceAuthn permits.
+var ErrAuthnTooOld = errors.New("samlsp: the user was authenticated too long ago")
+
+// checkForcedAuthn returns an error matching ErrAuthnTooOld if
+// ServiceProvider.ForceAuthn is set and the authentication behind assertion
+// is older than any request that can still be pending.
+//
+// ForceAuthn is a request to the IdP to authenticate the user again
+// (saml-core §3.4.1), and no more: the IdP may not honour it, an unsigned
+// AuthnRequest can lose it on its way through the browser, and an
+// unsolicited response was not asked for by any request. When the IdP
+// really authenticated the user is the AuthnInstant of the AuthnStatement
+// (§2.7.2). Since a request is tracked for no longer than
+// trackedRequestLifetime, an authentication made to answer it cannot be
+// older than that, give or take the clock skew.
+func (m *Middleware) checkForcedAuthn(assertion *saml.Assertion) error {
+	if m.ServiceProvider.ForceAuthn == nil || !*m.ServiceProvider.ForceAuthn {
+		return nil
+	}
+	now := clockNow(m.ServiceProvider.Clock)
+	skew := timelimit.SPClockSkew(&m.ServiceProvider)
+	if err := checkAuthnAge(assertion, m.trackedRequestLifetime(), skew, now); err != nil {
+		return &saml.InvalidResponseError{PrivateErr: err, Now: now}
+	}
+	return nil
+}
+
+// checkAuthnAge returns an error if a has no AuthnStatement, or if one of
+// them is, at now, older than maxAge plus skew.
+func checkAuthnAge(a *saml.Assertion, maxAge, skew time.Duration, now time.Time) error {
+	if len(a.AuthnStatements) == 0 {
+		return fmt.Errorf("%w: the assertion has no AuthnStatement", ErrAuthnTooOld)
+	}
+	oldest := now.Add(-maxAge - skew)
+	for _, s := range a.AuthnStatements {
+		if s.AuthnInstant.Before(oldest) {
+			return fmt.Errorf("%w: AuthnInstant %s is more than %s before %s, and ForceAuthn is set", ErrAuthnTooOld,
+				s.AuthnInstant.Format(time.RFC3339), maxAge, now.Format(time.RFC3339))
+		}
+	}
+	return nil
+}
+
+// trackedRequestLifetime returns how long RequestTracker keeps a request
+// pending: MaxAge if it is a CookieRequestTracker, and
+// DefaultTrackedRequestMaxAge for any other RequestTracker, which has no way
+// of telling.
+func (m *Middleware) trackedRequestLifetime() time.Duration {
+	switch tracker := m.RequestTracker.(type) {
+	case CookieRequestTracker:
+		if tracker.MaxAge > 0 {
+			return tracker.MaxAge
+		}
+	case *CookieRequestTracker:
+		if tracker != nil && tracker.MaxAge > 0 {
+			return tracker.MaxAge
+		}
+	}
+	return DefaultTrackedRequestMaxAge
 }
 
 // errSessionProviderReturnedNil is passed to OnError when a SessionProvider
@@ -368,6 +451,12 @@ func (m *Middleware) writePostForm(w http.ResponseWriter, scriptHash string, for
 }
 
 // CreateSessionFromAssertion is invoked by ServeHTTP when we have a new, valid SAML assertion.
+//
+// The user is sent on to the URI of the tracked request that the RelayState
+// of r names. That tracked request is forgotten, and the form saved for it
+// is posted again, only when the assertion answers it. An unsolicited
+// assertion, or one that answers a different tracked request, creates its
+// session but leaves the named request pending.
 func (m *Middleware) CreateSessionFromAssertion(w http.ResponseWriter, r *http.Request, assertion *saml.Assertion, redirectURI string) {
 	var replay *SavedForm
 	if trackedRequestIndex := r.Form.Get("RelayState"); trackedRequestIndex != "" {
@@ -385,9 +474,19 @@ func (m *Middleware) CreateSessionFromAssertion(w http.ResponseWriter, r *http.R
 				return
 			}
 		} else {
-			if err := m.RequestTracker.StopTrackingRequest(w, r, trackedRequestIndex); err != nil {
-				m.OnError(w, r, err)
-				return
+			// Nothing signs the RelayState: it is chosen by whoever posts
+			// the Response. It can therefore name a pending login of this
+			// browser that the assertion does not answer, either because
+			// the assertion answers a different one or because it is
+			// unsolicited. A login is finished, and the form saved for it
+			// handed to the user of the assertion, only by the assertion
+			// issued for that login's AuthnRequest.
+			answered := answersRequest(assertion, trackedRequest.SAMLRequestID)
+			if answered {
+				if err := m.RequestTracker.StopTrackingRequest(w, r, trackedRequestIndex); err != nil {
+					m.OnError(w, r, err)
+					return
+				}
 			}
 
 			// The tracked URI is the URL of the request that started the
@@ -400,7 +499,7 @@ func (m *Middleware) CreateSessionFromAssertion(w http.ResponseWriter, r *http.R
 				redirectURI = trackedRequest.URI
 			}
 
-			if m.FormReplayStore != nil {
+			if answered && m.FormReplayStore != nil {
 				saved, ok, err := m.FormReplayStore.TakeForm(r, trackedRequestIndex)
 				if err != nil {
 					m.OnError(w, r, err)
@@ -419,6 +518,7 @@ func (m *Middleware) CreateSessionFromAssertion(w http.ResponseWriter, r *http.R
 		m.OnError(w, r, err)
 		return
 	}
+	m.setLogoutSubject(w, r, assertion)
 
 	if replay != nil {
 		form, err := replayForm(replay.URI, replay.Form, m.scriptNonce(r))
@@ -433,6 +533,30 @@ func (m *Middleware) CreateSessionFromAssertion(w http.ResponseWriter, r *http.R
 	}
 
 	http.Redirect(w, r, redirectURI, http.StatusFound) //nolint:gosec // redirectURI is a local tracked request URI, a local RelayState path, or the caller's default
+}
+
+// bearerMethod is the Method of a bearer SubjectConfirmation.
+const bearerMethod = "urn:oasis:names:tc:SAML:2.0:cm:bearer" //nolint:gosec // a URI, not a credential
+
+// answersRequest reports whether assertion is the answer to the AuthnRequest
+// with the ID requestID, which it is if the SubjectConfirmationData of any of
+// its bearer SubjectConfirmations carries that ID as InResponseTo
+// (saml-profiles §4.1.4.2). Only bearer confirmations count, because they are
+// the ones that ServiceProvider.ParseResponse validates. An unsolicited
+// assertion has no InResponseTo and so answers no request at all.
+func answersRequest(assertion *saml.Assertion, requestID string) bool {
+	if assertion == nil || assertion.Subject == nil || requestID == "" {
+		return false
+	}
+	for _, confirmation := range assertion.Subject.SubjectConfirmations {
+		if confirmation.Method != bearerMethod {
+			continue
+		}
+		if data := confirmation.SubjectConfirmationData; data != nil && data.InResponseTo == requestID {
+			return true
+		}
+	}
+	return false
 }
 
 // isLocalRedirect reports whether uri is an absolute path on this site, and

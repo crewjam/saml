@@ -30,7 +30,9 @@ import (
 // SessionIndexes, its Index must be one of them. If the IdP's
 // AcceptLogoutRequestBaseID is set, the request may instead identify the
 // principal with req.Request.BaseID, leaving req.Request.NameID nil; then
-// MatchesSession matches no session. Ending no session, for
+// MatchesSession matches no session. If the SessionProvider is also a
+// SessionParticipantTracker, ServeSLO refuses such a request and does not
+// call InvalidateSession for it (see ServeSLO). Ending no session, for
 // example because the user is already logged out, is not an error.
 //
 // A LogoutRequest received with the SOAP binding (req.Binding is
@@ -44,6 +46,14 @@ import (
 // LogoutResponse afterwards. If it returns an error, ServeSLO logs it and
 // answers the service provider with a LogoutResponse whose status is
 // StatusResponder.
+//
+// A request that ServeSLO refuses, because the service provider that sent
+// it is not a participant of the sessions it names (see
+// SessionParticipantTracker), never reaches InvalidateSession, and is
+// answered like a request that names no session. So InvalidateSession
+// should set nothing on w when it ends no session: anything it sets there
+// would let that service provider tell the two cases apart, and with them
+// whether the user is logged in.
 type SessionInvalidator interface {
 	InvalidateSession(w http.ResponseWriter, r *http.Request, req *IdpLogoutRequest) error
 }
@@ -417,9 +427,17 @@ func (req *IdpLogoutRequest) sloEndpoint() (*Endpoint, error) {
 			if endpoint.Binding != HTTPRedirectBinding && endpoint.Binding != HTTPPostBinding {
 				continue
 			}
+			// A service provider may publish any number of endpoints. One
+			// that could be neither preferred nor the fallback is passed
+			// over before its location is parsed, and only one that is
+			// used is copied.
+			if endpoint.Binding != preferred && fallback != nil {
+				continue
+			}
 			if location, err := checkEndpointLocation(endpoint.Binding, logoutResponseLocation(endpoint)); err != nil || location == "" {
 				continue
 			}
+			endpoint := endpoint
 			if endpoint.Binding == preferred {
 				return &endpoint, nil
 			}
@@ -463,12 +481,18 @@ func (req *IdpLogoutRequest) MatchesSession(session *Session) bool {
 	if session.NameID != req.Request.NameID.Value {
 		return false
 	}
-	sessionIndexes := req.Request.AllSessionIndexes()
-	if len(sessionIndexes) == 0 {
+	// This runs once per stored session and the sender decides how many
+	// SessionIndexes the request carries, so they are read where they are;
+	// AllSessionIndexes would allocate a copy of the list on every call.
+	first, rest := req.Request.SessionIndex, req.Request.AdditionalSessionIndexes
+	if first == nil && len(rest) == 0 {
 		return true
 	}
-	for _, sessionIndex := range sessionIndexes {
-		if sessionIndex.Value == session.Index {
+	if first != nil && first.Value == session.Index {
+		return true
+	}
+	for i := range rest {
+		if rest[i].Value == session.Index {
 			return true
 		}
 	}
@@ -597,9 +621,19 @@ func (req *IdpLogoutRequest) writePostLogoutResponse(w http.ResponseWriter, resp
 // If the SessionProvider implements SessionParticipantTracker and it lists
 // participants for the sessions the request names, but the service provider
 // that sent it is not one of them, the request is refused: no session is
-// ended, and it is answered with StatusRequester. Otherwise any service
+// ended and InvalidateSession is not called. Otherwise any service
 // provider that can name a user's NameID could end that user's sessions,
-// and have the logout propagated to every service provider they use.
+// and have the logout propagated to every service provider they use. The
+// answer to a refused request is the one a request that names no session
+// gets, so that a service provider cannot learn from it whether a user it
+// has no session with is logged in.
+//
+// A request whose principal is a BaseID (see AcceptLogoutRequestBaseID)
+// matches no session, so neither the participants of its sessions nor
+// whether the sender is one of them can be established. If the
+// SessionProvider implements SessionParticipantTracker, such a request is
+// refused as well: InvalidateSession is not called, no session is ended,
+// and it is answered with StatusResponder.
 //
 // For a valid request, the IdP session is terminated by calling
 // InvalidateSession if the SessionProvider implements SessionInvalidator.
@@ -674,8 +708,8 @@ func (idp *IdentityProvider) ServeSLO(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !isParticipant {
-		idp.refuseNonParticipantLogout(req)
-		if err := req.WriteLogoutResponse(w, req.MakeLogoutResponse(StatusRequester)); err != nil {
+		statusCode := idp.refuseNonParticipantLogout(req)
+		if err := req.WriteLogoutResponse(w, req.MakeLogoutResponse(statusCode)); err != nil {
 			idp.logf("failed to write logout response: %s", err)
 			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		}
@@ -701,10 +735,17 @@ func (idp *IdentityProvider) ServeSLO(w http.ResponseWriter, r *http.Request) {
 
 // refuseNonParticipantLogout logs that req, a valid LogoutRequest, is
 // refused because its service provider is not a participant of the sessions
-// it names. The caller answers it with StatusRequester.
-func (idp *IdentityProvider) refuseNonParticipantLogout(req *IdpLogoutRequest) {
+// it names, and returns the status the caller answers it with. It is the
+// status invalidateSession returns for a request that names no session: a
+// status of its own would tell the service provider that the user has
+// sessions with other service providers.
+func (idp *IdentityProvider) refuseNonParticipantLogout(req *IdpLogoutRequest) string {
 	idp.logf("refusing logout request %s from %s: it is not a participant of the sessions it names",
 		req.Request.ID, req.ServiceProviderMetadata.EntityID)
+	if _, ok := idp.SessionProvider.(SessionInvalidator); !ok {
+		return StatusResponder
+	}
+	return StatusSuccess
 }
 
 // invalidateSession ends the IdP sessions the valid LogoutRequest req refers
@@ -715,6 +756,14 @@ func (idp *IdentityProvider) invalidateSession(w http.ResponseWriter, r *http.Re
 	invalidator, ok := idp.SessionProvider.(SessionInvalidator)
 	if !ok {
 		idp.logf("cannot terminate session for logout request %s from %s: the SessionProvider does not implement SessionInvalidator",
+			req.Request.ID, req.ServiceProviderMetadata.EntityID)
+		return StatusResponder
+	}
+	if _, tracked := idp.SessionProvider.(SessionParticipantTracker); tracked && req.Request.NameID == nil {
+		// For a BaseID, MatchesSession is false for every session and the
+		// tracker reports no participants: ending the sessions anyway would
+		// bypass the participant check and leave the other participants untold.
+		idp.logf("cannot terminate session for logout request %s from %s: the principal is named by BaseID, so the participants of its sessions cannot be determined",
 			req.Request.ID, req.ServiceProviderMetadata.EntityID)
 		return StatusResponder
 	}

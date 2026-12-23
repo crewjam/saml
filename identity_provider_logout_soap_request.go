@@ -78,8 +78,7 @@ func (idp *IdentityProvider) serveSOAPLogoutRequest(w http.ResponseWriter, r *ht
 			req.Request.ID, req.ServiceProviderMetadata.EntityID, participantsErr)
 	}
 	if !isParticipant {
-		idp.refuseNonParticipantLogout(req)
-		idp.writeSOAPLogoutResponse(w, req, req.MakeLogoutResponse(StatusRequester))
+		idp.writeSOAPLogoutResponse(w, req, req.MakeLogoutResponse(idp.refuseNonParticipantLogout(req)))
 		return
 	}
 	if statusCode := idp.invalidateSession(w, r, req); statusCode != StatusSuccess {
@@ -107,6 +106,12 @@ func (idp *IdentityProvider) serveSOAPLogoutRequest(w http.ResponseWriter, r *ht
 // SOAP endpoints cannot hold up the user's logout.
 //
 // Each request is also bounded by the IdP's HTTPClient timeout.
+//
+// The client of the request being handled going away does not stop this
+// work: once a service provider has hung up, or a browser has left, the
+// SOAP requests are still sent and the participants' metadata is still
+// looked up (see ServiceProviderProvider), neither being cancelled, so that
+// the other participants are logged out all the same.
 var BackChannelLogoutTimeout = 15 * time.Second
 
 // backChannelLogoutConcurrency is how many participants logoutParticipantsSOAP
@@ -119,6 +124,13 @@ const backChannelLogoutConcurrency = 8
 // logged out. Without a browser, a participant whose metadata lists no SOAP
 // SingleLogoutService cannot be reached, and is one of them.
 func (idp *IdentityProvider) logoutParticipantsSOAP(r *http.Request, participants []SessionParticipant) int {
+	// By now the sessions have been ended, and the service provider that
+	// asked for it may have hung up, which cancels the context of r. The
+	// participants are to be logged out regardless, so nothing below, the
+	// metadata lookups and the SOAP requests alike, may stop on that
+	// account.
+	r = r.WithContext(context.WithoutCancel(r.Context()))
+
 	logFailure := func(participant SessionParticipant, err error) {
 		if errors.Is(err, ErrNoSOAPLogoutEndpoint) {
 			idp.logf("cannot propagate a back-channel logout to %s: it has no SOAP SingleLogoutService", participant.ServiceProviderID)

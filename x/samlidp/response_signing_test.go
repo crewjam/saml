@@ -141,7 +141,10 @@ func TestSignAssertionOnlyWithCBC(t *testing.T) {
 
 	relaxed := newPair(t, idpOpts, []samlsp.Option{
 		samlsp.WithEncryptionKey(spKey, spCert),
-		samlsp.WithServiceProvider(func(sp *saml.ServiceProvider) { sp.RequireSignedResponseForCBC = false }),
+		samlsp.WithServiceProvider(func(sp *saml.ServiceProvider) {
+			sp.RejectCBCEncryption = false
+			sp.RequireSignedResponseForCBC = false
+		}),
 	})
 	if _, _, _, err := relaxed.respond(t, testSubject); err != nil {
 		t.Fatalf("relaxed SP refused: %v", errors.Unwrap(err))

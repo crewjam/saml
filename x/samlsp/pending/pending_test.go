@@ -491,9 +491,9 @@ func TestManyAbandoned(t *testing.T) {
 	}
 }
 
-// TestFindClears checks that Find clears the slots of expired and invalid
-// logins, and Forget the login's own, but not those of other logins in
-// progress or other cookies.
+// TestFindClears checks that Find clears the slots of expired logins, and
+// Forget the login's own, but neither those of other logins in progress
+// nor invalid cookies nor cookies that are no slots.
 func TestFindClears(t *testing.T) {
 	cfg, _ := newConfig(t)
 	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -536,8 +536,8 @@ func TestFindClears(t *testing.T) {
 		}
 		cleared[names[c.Name]] = true
 	}
-	if len(cleared) != 3 || !cleared["old"] || !cleared["taken"] || !cleared["invalid"] {
-		t.Errorf("cleared %v, want old, taken and invalid", cleared)
+	if len(cleared) != 2 || !cleared["old"] || !cleared["taken"] {
+		t.Errorf("cleared %v, want old and taken", cleared)
 	}
 }
 

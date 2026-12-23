@@ -30,6 +30,13 @@
 // directly, server to server, with the SOAP binding, for SPs whose metadata
 // offers it.
 //
+// The RelayState of a LogoutRequest is known to the SP it is sent to, and
+// the answer to that SP's LogoutResponse is the LogoutRequest for the next
+// participant, which names the user as the next SP knows them. The
+// RelayState is therefore not proof of who brings a LogoutResponse: an SP
+// can send one from its own server. Set a cookie when a logout starts, and
+// continue the logout only for the browser that has it (see the example).
+//
 // The SPs' requests and responses both arrive at the SLO URL; IsRequest and
 // IsResponse tell them apart.
 //
@@ -47,6 +54,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/beevik/etree"
@@ -297,24 +305,44 @@ type Request struct {
 }
 
 // Matches reports whether p, a participant of an IdP session, is one of
-// the sessions the request names: the request's NameID value must be that
-// of p, and if the request names SessionIndexes, p's SessionIndex must be
-// one of them. Only the SP that sent the request is matched: use it to
-// find the IdP sessions to end, then log the user out of the other
-// participants of those sessions.
+// the sessions the request names. Only the SP that sent the request is
+// matched: use it to find the IdP sessions to end, then log the user out
+// of the other participants of those sessions.
+//
+// p must have the NameID value of the request. If the request names
+// SessionIndexes, p's SessionIndex must be one of them, and that decides:
+// the IdP chose the index, and an SP may send the NameID in another Format
+// than it was issued in.
+//
+// If it names none, p must hold the same NameID: the value together with
+// its Format, NameQualifier and SPNameQualifier (saml-core §2.2.2, §8.3),
+// so that a username which is also another user's email address does not
+// match that user. An omitted Format is
+// urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified, and an omitted
+// SPNameQualifier is the SP that sent the request. An omitted
+// NameQualifier means this IdP, whose entity ID the Request does not
+// record, so NameQualifiers are compared only when both NameIDs have one.
+// An SP that sends no SessionIndex must therefore send the NameID with the
+// Format it was issued in: "unspecified" matches no other.
 func (req *Request) Matches(p saml.SessionParticipant) bool {
 	if p.ServiceProviderID != req.ServiceProvider || req.NameID.Value == "" || p.NameID.Value != req.NameID.Value {
 		return false
 	}
-	if len(req.SessionIndexes) == 0 {
-		return true
+	if len(req.SessionIndexes) > 0 {
+		return slices.Contains(req.SessionIndexes, p.SessionIndex)
 	}
-	for _, index := range req.SessionIndexes {
-		if index == p.SessionIndex {
-			return true
+	orDefault := func(v, def string) string {
+		if v == "" {
+			return def
 		}
+		return v
 	}
-	return false
+	unspecified := string(saml.UnspecifiedNameIDFormat)
+	if orDefault(p.NameID.Format, unspecified) != orDefault(req.NameID.Format, unspecified) ||
+		orDefault(p.NameID.SPNameQualifier, req.ServiceProvider) != orDefault(req.NameID.SPNameQualifier, req.ServiceProvider) {
+		return false
+	}
+	return p.NameID.NameQualifier == "" || req.NameID.NameQualifier == "" || p.NameID.NameQualifier == req.NameID.NameQualifier
 }
 
 // ParseRequest verifies a LogoutRequest that a service provider sent to
@@ -328,8 +356,10 @@ func (req *Request) Matches(p saml.SessionParticipant) bool {
 // Request.Matches), logs the user out of their other participants, and
 // answers with Response; or, if the request is refused, with
 // WriteRequestError. A request that is valid, but whose sessions the IdP
-// will not end, such as from an SP that is not a participant of them, is
-// answered with Response and a status that says so (see WithStatus).
+// cannot end, is answered with Response and a status that says so (see
+// WithStatus). One from an SP that is not a participant of the sessions ends
+// none, and is answered like a request that names no session: a status of its
+// own would tell the SP that the user is logged in elsewhere.
 //
 // opts adjust the saml.IdentityProvider that verifies the request, as for
 // the methods of samlidp.Config, but cannot replace its
@@ -576,7 +606,9 @@ func WithIdentityProviderOptions(opts ...samlidp.IdentityProviderOption) Request
 // browser back to the SLO URL with its answer. relayState comes back with
 // it, to find where the logout was: it must be at most 80 bytes
 // (saml-bindings §3.4.3 and §3.5.3), or the error matches
-// saml.ErrRelayStateTooLong.
+// saml.ErrRelayStateTooLong. The SP reads it, so its coming back does
+// not prove that an answer is brought by the browser being logged out: see
+// the package documentation.
 //
 // If the SP's metadata lists no HTTP-Redirect or HTTP-POST
 // SingleLogoutService (or none for WithBinding), the error matches

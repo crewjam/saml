@@ -72,9 +72,15 @@ type idpFixture struct {
 	relax       samlsp.ServiceProviderOption
 }
 
+// allowCBC accepts AES-CBC encryption, in a signed Response.
+var allowCBC = samlsp.WithServiceProvider(func(sp *saml.ServiceProvider) {
+	sp.RejectCBCEncryption = false
+})
+
 // allowCBCInUnsignedResponse accepts an AES-CBC encrypted assertion in an
 // unsigned Response, as IdPs that sign only the assertion send.
 var allowCBCInUnsignedResponse = samlsp.WithServiceProvider(func(sp *saml.ServiceProvider) {
+	sp.RejectCBCEncryption = false
 	sp.RequireSignedResponseForCBC = false
 })
 
@@ -127,6 +133,7 @@ var idpFixtures = []idpFixture{
 		entityID: "http://localhost:8000/saml/metadata", acsURL: "http://localhost:8000/saml/acs",
 		now: time.Date(2020, 3, 3, 19, 24, 28, 0, time.UTC), requestID: "id-a7364d1e4432aa9085a7a8bd824ea2fa8fa8f684",
 		subject: "testuser@testrsc.com", attribute: "Username", value: "FixedValue",
+		refusedWith: saml.ErrUnsupported, relax: allowCBC,
 	},
 	{
 		name: "Okta, encrypted signed assertion", metadata: "TestSPCanHandleOktaResponseEncryptedSignedAssertion_IDPMetadata",

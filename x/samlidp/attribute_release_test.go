@@ -85,6 +85,15 @@ func TestRequestedAttributesSelection(t *testing.T) {
 			attributeService(1, &no, requested("a", "", false)),
 			attributeService(2, &yes, requested("b", "", false)),
 		}, "", []string{"b"}},
+		{"first not marked isDefault false", []saml.AttributeConsumingService{
+			attributeService(1, &no, requested("a", "", false)),
+			attributeService(2, nil, requested("b", "", false)),
+			attributeService(3, nil, requested("c", "", false)),
+		}, "", []string{"b"}},
+		{"all marked isDefault false", []saml.AttributeConsumingService{
+			attributeService(1, &no, requested("a", "", false)),
+			attributeService(2, &no, requested("b", "", false)),
+		}, "", []string{"a"}},
 		{"index", []saml.AttributeConsumingService{
 			attributeService(1, nil, requested("a", "", false)),
 			attributeService(2, &yes, requested("b", "", false)),
@@ -374,4 +383,59 @@ func ExampleFilterAttributes() {
 	// urn:oid:0.9.2342.19200300.100.1.3 [alice@example.com]
 	// groups [staff]
 	// missing: displayName
+}
+
+// TestReleaseIgnoresForeignElements checks that SP metadata cannot widen
+// its attribute requests with elements outside the metadata namespace: a
+// foreign RequestedAttribute requests nothing and a foreign
+// AttributeConsumingService is not a service (saml-metadata §2.4.4.1,
+// §2.4.4.2). The SP is sent exactly what the genuine elements ask for,
+// the same thing a namespace-aware reader of that metadata would find.
+func TestReleaseIgnoresForeignElements(t *testing.T) {
+	const mail = `<RequestedAttribute Name="` + mailOID + `" NameFormat="` + uriFormat + `"/>`
+	for _, tc := range []struct {
+		name, services string
+	}{
+		{"attribute", `<AttributeConsumingService index="1"><ServiceName xml:lang="en">SP</ServiceName>` + mail +
+			`<x:RequestedAttribute Name="groups"/></AttributeConsumingService>`},
+		{"default service", `<AttributeConsumingService index="1"><ServiceName xml:lang="en">SP</ServiceName>` + mail + `</AttributeConsumingService>` +
+			`<x:AttributeConsumingService index="2" isDefault="true"><RequestedAttribute Name="groups"/></x:AttributeConsumingService>`},
+		{"first service", `<x:AttributeConsumingService index="2"><RequestedAttribute Name="groups"/></x:AttributeConsumingService>` +
+			`<AttributeConsumingService index="1"><ServiceName xml:lang="en">SP</ServiceName>` + mail + `</AttributeConsumingService>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			md, err := samlidp.ParseMetadata([]byte(`<EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata" xmlns:x="urn:x" entityID="` + spEntityID + `">` +
+				`<SPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">` + tc.services + `</SPSSODescriptor></EntityDescriptor>`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := newPairWithMetadata(t, nil, nil, withAttributeServices(md.SPSSODescriptors[0].AttributeConsumingServices...))
+			for _, index := range []string{"", "1"} {
+				_, req, err := p.parse(t, withACSIndex(index))
+				if err != nil {
+					t.Fatal(err)
+				}
+				msg, err := p.idp.Response(context.Background(), req, testSubject, samlidp.ReleaseRequestedAttributesOnly())
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, s := range decodeResponse(t, msg).Assertion.AttributeStatements {
+					for _, a := range s.Attributes {
+						got = append(got, a.Name)
+					}
+				}
+				if !reflect.DeepEqual(got, []string{mailOID}) {
+					t.Errorf("index %q: released %q, the metadata asks for %s only", index, got, mailOID)
+				}
+			}
+			_, req, err := p.parse(t, withACSIndex("2"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.idp.RequestedAttributes(context.Background(), req); !errors.Is(err, samlidp.ErrUnknownAttributeConsumingService) {
+				t.Errorf("index 2: got %v, want %v", err, samlidp.ErrUnknownAttributeConsumingService)
+			}
+		})
+	}
 }
