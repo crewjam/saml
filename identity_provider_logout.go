@@ -472,12 +472,18 @@ func (req *IdpLogoutRequest) MatchesSession(session *Session) bool {
 	if session.NameID != req.Request.NameID.Value {
 		return false
 	}
-	sessionIndexes := req.Request.AllSessionIndexes()
-	if len(sessionIndexes) == 0 {
+	// This runs once per stored session and the sender decides how many
+	// SessionIndexes the request carries, so they are read where they are;
+	// AllSessionIndexes would allocate a copy of the list on every call.
+	first, rest := req.Request.SessionIndex, req.Request.AdditionalSessionIndexes
+	if first == nil && len(rest) == 0 {
 		return true
 	}
-	for _, sessionIndex := range sessionIndexes {
-		if sessionIndex.Value == session.Index {
+	if first != nil && first.Value == session.Index {
+		return true
+	}
+	for i := range rest {
+		if rest[i].Value == session.Index {
 			return true
 		}
 	}
