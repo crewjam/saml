@@ -554,7 +554,7 @@ func (req *IdpLogoutRequest) WriteLogoutResponse(w http.ResponseWriter, resp *Lo
 	}
 }
 
-func (req *IdpLogoutRequest) writeRedirectLogoutResponse(w http.ResponseWriter, resp *LogoutResponse, signingContext *dsig.SigningContext) error {
+func (req *IdpLogoutRequest) writeRedirectLogoutResponse(w http.ResponseWriter, resp *LogoutResponse, signingContext xmldsig.SigningContext) error {
 	unsigned := *resp
 	unsigned.Signature = nil
 	encoded, err := deflateAndEncode(unsigned.Element())
@@ -574,7 +574,7 @@ func (req *IdpLogoutRequest) writeRedirectLogoutResponse(w http.ResponseWriter, 
 	return nil
 }
 
-func (req *IdpLogoutRequest) writePostLogoutResponse(w http.ResponseWriter, resp *LogoutResponse, signingContext *dsig.SigningContext) error {
+func (req *IdpLogoutRequest) writePostLogoutResponse(w http.ResponseWriter, resp *LogoutResponse, signingContext xmldsig.SigningContext) error {
 	signed, err := signingContext.SignEnveloped(resp.Element())
 	if err != nil {
 		return err

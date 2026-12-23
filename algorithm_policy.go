@@ -14,6 +14,7 @@ import (
 	dsig "github.com/russellhaering/goxmldsig"
 
 	"github.com/crewjam/saml/internal/signerutil"
+	"github.com/crewjam/saml/internal/xmldsig"
 	"github.com/crewjam/saml/xmlenc"
 )
 
@@ -32,8 +33,9 @@ const (
 // *AlgorithmPolicy. A non-nil empty list allows nothing. Do not change a
 // policy once it is in use.
 //
-// A policy only restricts: it does not enable algorithms this package does
-// not support, nor turn off RejectSHA1Signatures. What it refuses fails with
+// Apart from the AllowExperimental fields, a policy only restricts: it does
+// not enable algorithms this package does not support, nor turn off
+// RejectSHA1Signatures. What it refuses fails with
 // an error that matches ErrUnsupported.
 type AlgorithmPolicy struct {
 	// MinRSAKeySize is the smallest RSA key, in bits, to verify or make a
@@ -72,6 +74,40 @@ type AlgorithmPolicy struct {
 	// mask generation function. The mask generation function of
 	// http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p is always SHA-1.
 	KeyTransportDigests []string
+
+	// AllowExperimentalMLDSA lets signatures with ML-DSA (FIPS 204), a
+	// post-quantum algorithm, be made and verified, with the methods
+	// MLDSA44SignatureMethod, MLDSA65SignatureMethod and
+	// MLDSA87SignatureMethod. SignatureMethods, if not nil, must list them
+	// too. It needs a program built with Go 1.27 or later.
+	//
+	// It is experimental: the methods come from an Internet-Draft,
+	// draft-eastlake-rfc9231bis-xmlsec-uris-12, which may still change or be
+	// abandoned. If it changes, so will this package, without support for
+	// the earlier form. Use it only where you control both sides.
+	//
+	// The signatures and certificates are large, 6 and 10 KB for ML-DSA-87
+	// in base64: prefer the HTTP-POST binding to HTTP-Redirect, as many
+	// servers refuse URLs over 8 KB. An IdentityProvider with an ML-DSA key
+	// needs LogoutStateKey for logouts that go through the browser.
+	AllowExperimentalMLDSA bool
+}
+
+// The experimental signature methods for ML-DSA keys. See
+// AlgorithmPolicy.AllowExperimentalMLDSA.
+const (
+	MLDSA44SignatureMethod = xmldsig.MLDSA44SignatureMethod
+	MLDSA65SignatureMethod = xmldsig.MLDSA65SignatureMethod
+	MLDSA87SignatureMethod = xmldsig.MLDSA87SignatureMethod
+)
+
+// checkExperimental returns an error if signatureMethod is experimental and
+// p does not allow it.
+func (p *AlgorithmPolicy) checkExperimental(signatureMethod string) error {
+	if xmldsig.IsMLDSAMethod(signatureMethod) && (p == nil || !p.AllowExperimentalMLDSA) {
+		return classify(fmt.Errorf("signature method %q is experimental and not enabled (see AlgorithmPolicy.AllowExperimentalMLDSA)", signatureMethod), ErrUnsupported)
+	}
+	return nil
 }
 
 // CNSA1AlgorithmPolicy returns a policy that allows only the algorithms of
@@ -140,11 +176,17 @@ var signatureMethodDigests = map[string]string{
 	dsig.ECDSASHA256SignatureMethod: xmlenc.SHA256.Algorithm(),
 	dsig.ECDSASHA384SignatureMethod: xmlenc.SHA384.Algorithm(),
 	dsig.ECDSASHA512SignatureMethod: xmlenc.SHA512.Algorithm(),
+	MLDSA44SignatureMethod:          xmlenc.SHA256.Algorithm(),
+	MLDSA65SignatureMethod:          xmlenc.SHA384.Algorithm(),
+	MLDSA87SignatureMethod:          xmlenc.SHA512.Algorithm(),
 }
 
 // CheckSigner returns an error if p does not allow making signatures with
 // the key whose public key is pub and signatureMethod.
 func (p *AlgorithmPolicy) CheckSigner(pub crypto.PublicKey, signatureMethod string) error {
+	if err := p.checkExperimental(signatureMethod); err != nil {
+		return err
+	}
 	if p == nil {
 		return nil
 	}
@@ -169,7 +211,12 @@ func (p *AlgorithmPolicy) CheckSigner(pub crypto.PublicKey, signatureMethod stri
 // and P-256, SHA-384 for P-384 and SHA-512 for P-521; or, if p does not
 // allow that, the first with a longer digest that it allows. If p allows
 // none, it is the preferred one, which CheckSigner then refuses.
+//
+// An ML-DSA key has only one method.
 func (p *AlgorithmPolicy) DefaultSignatureMethod(pub crypto.PublicKey, supported ...*Extensions) string {
+	if method := xmldsig.MLDSAMethod(pub); method != "" {
+		return method
+	}
 	preferred := defaultSignatureMethod(pub)
 	methods := []string{dsig.RSASHA256SignatureMethod, dsig.RSASHA384SignatureMethod, dsig.RSASHA512SignatureMethod}
 	if _, ok := pub.(*ecdsa.PublicKey); ok {
@@ -239,7 +286,10 @@ func (e *Extensions) listsDigestOf(signatureMethod string) bool {
 // AlgorithmPolicy.DefaultSignatureMethod. It returns "" if Key is nil or
 // cannot make XML signatures.
 func (sp *ServiceProvider) DefaultSignatureMethod() string {
-	if signerutil.IsNil(sp.Key) || publicKeySize(sp.Key.Public()) == 0 {
+	if signerutil.IsNil(sp.Key) {
+		return ""
+	}
+	if pub := sp.Key.Public(); publicKeySize(pub) == 0 && xmldsig.MLDSAMethod(pub) == "" {
 		return ""
 	}
 	var supported []*Extensions
@@ -295,6 +345,9 @@ func (p *AlgorithmPolicy) publish(extensions *Extensions) *Extensions {
 	} else if len(p.Curves) > 0 {
 		bySize := func(a, b elliptic.Curve) int { return a.Params().BitSize - b.Params().BitSize }
 		add(slices.MinFunc(p.Curves, bySize).Params().BitSize, slices.MaxFunc(p.Curves, bySize).Params().BitSize, ecdsaMethods...)
+	}
+	if _, supported := xmldsig.MLDSAX509Algorithm(MLDSA87SignatureMethod); supported && p.AllowExperimentalMLDSA {
+		add(0, 0, MLDSA87SignatureMethod, MLDSA65SignatureMethod, MLDSA44SignatureMethod)
 	}
 	return extensions
 }
@@ -509,6 +562,9 @@ func (p signaturePolicy) checkSigAlg(sigAlg string) error {
 	if err := checkSigAlgNotSHA1(p.rejectSHA1, sigAlg); err != nil {
 		return err
 	}
+	if err := p.algorithms.checkExperimental(sigAlg); err != nil {
+		return err
+	}
 	if p.algorithms == nil {
 		return nil
 	}
@@ -522,7 +578,20 @@ func (p signaturePolicy) checkXMLSignature(sigEl *etree.Element) error {
 	if err := checkXMLSignatureNotSHA1(p.rejectSHA1, sigEl); err != nil {
 		return err
 	}
-	if p.algorithms == nil || sigEl == nil {
+	if sigEl == nil {
+		return nil
+	}
+	for _, el := range sigEl.FindElements(".//SignatureMethod") {
+		for _, attr := range el.Attr {
+			if attr.Key != "Algorithm" {
+				continue
+			}
+			if err := p.algorithms.checkExperimental(attr.Value); err != nil {
+				return err
+			}
+		}
+	}
+	if p.algorithms == nil {
 		return nil
 	}
 	for _, check := range []struct {

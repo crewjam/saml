@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/beevik/etree"
-	dsig "github.com/russellhaering/goxmldsig"
 
 	"github.com/crewjam/saml/internal/signerutil"
+	"github.com/crewjam/saml/internal/xmldsig"
 )
 
 // This file implements both sides of the Single Logout profile
@@ -200,7 +200,7 @@ func (sp *ServiceProvider) soapSignature(el *etree.Element) (*etree.Element, err
 
 // signatureOf signs el with signingContext and returns the enveloped
 // Signature element.
-func signatureOf(signingContext *dsig.SigningContext, el *etree.Element) (*etree.Element, error) {
+func signatureOf(signingContext xmldsig.SigningContext, el *etree.Element) (*etree.Element, error) {
 	signedEl, err := signingContext.SignEnveloped(el)
 	if err != nil {
 		return nil, err

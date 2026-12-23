@@ -185,10 +185,8 @@ func TestECDSASignatureEncodingFor(t *testing.T) {
 // signature.
 func TestECDSANestedSignatures(t *testing.T) {
 	key, cert := ecdsaTestKey(t, elliptic.P384())
-	sc, err := xmldsig.NewSigningContext(key, [][]byte{cert.Raw}, xmldsig.ECDSARaw)
+	sc, err := xmldsig.NewSigningContext(key, [][]byte{cert.Raw}, dsig.ECDSASHA384SignatureMethod, xmldsig.ECDSARaw)
 	assert.NilError(t, err)
-	sc.Canonicalizer = dsig.MakeC14N10ExclusiveCanonicalizerWithPrefixList("")
-	assert.NilError(t, sc.SetSignatureMethod(dsig.ECDSASHA384SignatureMethod))
 
 	inner := etree.NewElement("Assertion")
 	inner.CreateAttr("ID", "inner")

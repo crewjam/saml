@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/crewjam/saml"
+	"github.com/crewjam/saml/internal/xmldsig"
 )
 
 // spMetadataOptions are the additions to the SP metadata.
@@ -191,6 +192,9 @@ func (o *spMetadataOptions) checkNextCertificates(encryptionKey *rsa.PrivateKey,
 		switch cert.PublicKey.(type) {
 		case *rsa.PublicKey, *ecdsa.PublicKey:
 		default:
+			if xmldsig.MLDSAMethod(cert.PublicKey) != "" {
+				continue // An IdP that does not know ML-DSA ignores it.
+			}
 			return fmt.Errorf("samlsp: the certificate %q of WithNextSigningCertificates is not for an RSA or ECDSA key", cert.Subject)
 		}
 	}

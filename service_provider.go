@@ -9,7 +9,6 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/xml"
@@ -1255,8 +1254,31 @@ func (sp *ServiceProvider) SignEntityDescriptor(ed *EntityDescriptor) (*etree.El
 // With an ECDSA key, ECDSASignatureEncoding applies to what SignString
 // returns too. To sign for the HTTP-Redirect binding, use
 // RedirectBindingURL.
+//
+// It returns an error if SignatureMethod is one of the ML-DSA methods, which
+// dsig does not support. SignElement works with all methods.
 func GetSigningContext(sp *ServiceProvider) (*dsig.SigningContext, error) {
-	return sp.signingContext(sp.SignatureMethod)
+	signingContext, err := sp.signingContext(sp.SignatureMethod)
+	if err != nil {
+		return nil, err
+	}
+	dsigContext, ok := signingContext.(*dsig.SigningContext)
+	if !ok {
+		return nil, classify(fmt.Errorf("signature method %s cannot be used with a dsig.SigningContext; use ServiceProvider.SignElement", sp.SignatureMethod), ErrUnsupported)
+	}
+	return dsigContext, nil
+}
+
+// SignElement returns an enveloped ds:Signature for el, made with Key and
+// SignatureMethod. The signature references el by its ID attribute. el is
+// not modified: the caller places the signature where the schema of el
+// wants it.
+func (sp *ServiceProvider) SignElement(el *etree.Element) (*etree.Element, error) {
+	signingContext, err := sp.signingContext(sp.SignatureMethod)
+	if err != nil {
+		return nil, err
+	}
+	return signingContext.ConstructSignature(el, true)
 }
 
 // signsMessages reports whether the SP signs messages the IdP must verify
@@ -1296,23 +1318,12 @@ func (sp *ServiceProvider) logoutSignatureMethod() string {
 
 // signingContext returns a signing context for the SP's key and certificate
 // that signs with signatureMethod.
-func (sp *ServiceProvider) signingContext(signatureMethod string) (*dsig.SigningContext, error) {
+func (sp *ServiceProvider) signingContext(signatureMethod string) (xmldsig.SigningContext, error) {
 	if signerutil.IsNil(sp.Key) {
 		return nil, fmt.Errorf("signature method %s requires a non-nil private key", signatureMethod)
 	}
 	if sp.Certificate == nil {
 		return nil, errors.New("cannot sign: ServiceProvider.Certificate is nil")
-	}
-
-	// The chain, leaf first, is placed in each signature's KeyInfo so that a
-	// verifier can build a path from the SP certificate to a trusted root.
-	keyPair := tls.Certificate{
-		Certificate: [][]byte{sp.Certificate.Raw},
-		PrivateKey:  sp.Key,
-		Leaf:        sp.Certificate,
-	}
-	for _, cert := range sp.Intermediates {
-		keyPair.Certificate = append(keyPair.Certificate, cert.Raw)
 	}
 
 	// Validate that the key type matches the signature method.
@@ -1336,28 +1347,24 @@ func (sp *ServiceProvider) signingContext(signatureMethod string) (*dsig.Signing
 			return nil, fmt.Errorf("signature method %s requires an ECDSA key, got %T", signatureMethod, pubKey)
 		}
 	default:
-		return nil, fmt.Errorf("invalid signing method %s", signatureMethod)
+		// NewSigningContext checks that the key suits ML-DSA.
+		if !xmldsig.IsMLDSAMethod(signatureMethod) {
+			return nil, fmt.Errorf("invalid signing method %s", signatureMethod)
+		}
 	}
 
 	if err := sp.AlgorithmPolicy.CheckSigner(pubKey, signatureMethod); err != nil {
 		return nil, fmt.Errorf("cannot sign: %w", err)
 	}
 
-	keyStore := dsig.TLSCertKeyStore(keyPair)
-	chain, err := keyStore.GetChain()
-	if err != nil {
-		return nil, err
+	// The chain, leaf first, is placed in each signature's KeyInfo so that a
+	// verifier can build a path from the SP certificate to a trusted root.
+	chain := make([][]byte, 0, 1+len(sp.Intermediates))
+	chain = append(chain, sp.Certificate.Raw)
+	for _, cert := range sp.Intermediates {
+		chain = append(chain, cert.Raw)
 	}
-	signingContext, err := xmldsig.NewSigningContext(sp.Key, chain, xmldsig.ECDSAEncoding(sp.ECDSASignatureEncoding))
-	if err != nil {
-		return nil, err
-	}
-	signingContext.Canonicalizer = dsig.MakeC14N10ExclusiveCanonicalizerWithPrefixList(canonicalizerPrefixList)
-	if err := signingContext.SetSignatureMethod(signatureMethod); err != nil {
-		return nil, err
-	}
-
-	return signingContext, nil
+	return xmldsig.NewSigningContext(sp.Key, chain, signatureMethod, xmldsig.ECDSAEncoding(sp.ECDSASignatureEncoding))
 }
 
 // SignArtifactResolve adds the `Signature` element to the `ArtifactResolve`,

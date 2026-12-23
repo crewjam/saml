@@ -221,6 +221,9 @@ func checkRedirectBindingSignature(m *redirectBindingMessage, getCerts func() ([
 func decodeDetachedSignature(sigAlg, signature string, enc *base64.Encoding) (x509.SignatureAlgorithm, []byte, error) {
 	algorithm, ok := redirectSignatureAlgorithms[sigAlg]
 	if !ok {
+		algorithm, ok = xmldsig.MLDSAX509Algorithm(sigAlg)
+	}
+	if !ok {
 		return x509.UnknownSignatureAlgorithm, nil, fmt.Errorf("unsupported signature algorithm %q", sigAlg)
 	}
 
@@ -264,7 +267,7 @@ func checkDetachedSignature(algorithm x509.SignatureAlgorithm, signedContent, si
 // signDetached signs content with signingContext and returns the base64
 // encoded signature, the value of the Signature parameter of the
 // HTTP-Redirect and HTTP-POST-SimpleSign bindings.
-func signDetached(signingContext *dsig.SigningContext, content string) (string, error) {
+func signDetached(signingContext xmldsig.SigningContext, content string) (string, error) {
 	sig, err := xmldsig.SignDetached(signingContext, content)
 	if err != nil {
 		return "", err
@@ -404,7 +407,7 @@ func (sp *ServiceProvider) redirectBindingURL(destination, messageParam, encoded
 // parameters for encodedMessage appended. If signingContext is not nil, the
 // query is signed with it and sigAlg is sent as the SigAlg parameter, as
 // described in saml-bindings-2.0-os section 3.4.4.1.
-func signedRedirectBindingURL(destination, messageParam, encodedMessage, relayState, sigAlg string, signingContext *dsig.SigningContext) (*url.URL, error) {
+func signedRedirectBindingURL(destination, messageParam, encodedMessage, relayState, sigAlg string, signingContext xmldsig.SigningContext) (*url.URL, error) {
 	rv, err := url.Parse(destination)
 	if err != nil {
 		return nil, err

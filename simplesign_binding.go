@@ -13,6 +13,7 @@ import (
 	"github.com/beevik/etree"
 	dsig "github.com/russellhaering/goxmldsig"
 
+	"github.com/crewjam/saml/internal/xmldsig"
 	"github.com/crewjam/saml/internal/xmlroundtrip"
 )
 
@@ -317,7 +318,7 @@ type simpleSignFormData struct {
 // signSimpleSign signs message (the raw XML of a protocol message sent in
 // messageParam) and relayState with signingContext for the
 // HTTP-POST-SimpleSign binding. It returns the SigAlg and Signature values.
-func signSimpleSign(signingContext *dsig.SigningContext, messageParam string, message []byte, relayState string) (sigAlg, signature string, err error) {
+func signSimpleSign(signingContext xmldsig.SigningContext, messageParam string, message []byte, relayState string) (sigAlg, signature string, err error) {
 	sigAlg = signingContext.GetSignatureMethodIdentifier()
 	if sigAlg == "" {
 		return "", "", errors.New("cannot determine the signature algorithm")
@@ -333,7 +334,7 @@ func signSimpleSign(signingContext *dsig.SigningContext, messageParam string, me
 // simpleSignSigningContext returns the signing context the service provider
 // uses for the HTTP-POST-SimpleSign binding, which requires signing, with
 // signatureMethod.
-func (sp *ServiceProvider) simpleSignSigningContext(signatureMethod string) (*dsig.SigningContext, error) {
+func (sp *ServiceProvider) simpleSignSigningContext(signatureMethod string) (xmldsig.SigningContext, error) {
 	if signatureMethod == "" {
 		return nil, errors.New("the HTTP-POST-SimpleSign binding requires ServiceProvider.SignatureMethod to be set")
 	}

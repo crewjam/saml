@@ -13,6 +13,8 @@ import (
 
 	"github.com/beevik/etree"
 	dsig "github.com/russellhaering/goxmldsig"
+
+	"github.com/crewjam/saml/internal/xmldsig"
 )
 
 // HTTPPostBinding is the official URN for the HTTP-POST binding (transport)
@@ -303,7 +305,7 @@ func (m *EntityDescriptor) UnmarshalXML(d *xml.Decoder, start xml.StartElement) 
 // generated from randReader if ed does not have one. ed itself is not modified. The returned
 // element must be serialized as-is: re-indenting it changes the signed
 // content.
-func signMetadata(ed *EntityDescriptor, signingContext *dsig.SigningContext, randReader io.Reader) (*etree.Element, error) {
+func signMetadata(ed *EntityDescriptor, signingContext xmldsig.SigningContext, randReader io.Reader) (*etree.Element, error) {
 	unsigned := *ed
 	unsigned.Signature = nil
 	if unsigned.ID == "" {

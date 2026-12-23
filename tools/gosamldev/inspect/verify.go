@@ -214,6 +214,9 @@ func checkXML(el *etree.Element, certs []*x509.Certificate) *Check {
 func checkDetached(d *detached, certs []*x509.Certificate) *Check {
 	alg, ok := detachedAlgorithms[d.sigAlg]
 	if !ok {
+		alg, ok = xmldsig.MLDSAX509Algorithm(d.sigAlg)
+	}
+	if !ok {
 		return &Check{Error: fmt.Sprintf("unsupported SigAlg %q", d.sigAlg)}
 	}
 	sig, err := base64.StdEncoding.DecodeString(d.signature)

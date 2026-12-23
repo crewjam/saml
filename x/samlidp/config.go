@@ -3,6 +3,7 @@ package samlidp
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -551,17 +552,22 @@ func canSign(key crypto.Signer) bool {
 // checkSignatureMethod returns an error if method cannot be used with key.
 func checkSignatureMethod(method string, key crypto.Signer) error {
 	_, isRSA := key.Public().(*rsa.PublicKey)
+	_, isECDSA := key.Public().(*ecdsa.PublicKey)
 	switch method {
 	case dsig.RSASHA256SignatureMethod, dsig.RSASHA384SignatureMethod, dsig.RSASHA512SignatureMethod:
 		if !isRSA {
 			return fmt.Errorf("samlidp: signature method %s needs an RSA key", method)
 		}
 	case dsig.ECDSASHA256SignatureMethod, dsig.ECDSASHA384SignatureMethod, dsig.ECDSASHA512SignatureMethod:
-		if isRSA {
+		if !isECDSA {
 			return fmt.Errorf("samlidp: signature method %s needs an ECDSA key", method)
 		}
 	case dsig.RSASHA1SignatureMethod, dsig.ECDSASHA1SignatureMethod:
 		return fmt.Errorf("samlidp: SHA-1 signature method %s is refused", method)
+	case saml.MLDSA44SignatureMethod, saml.MLDSA65SignatureMethod, saml.MLDSA87SignatureMethod:
+		if xmldsig.MLDSAMethod(key.Public()) != method {
+			return fmt.Errorf("samlidp: signature method %s needs an ML-DSA key of that size", method)
+		}
 	default:
 		return fmt.Errorf("samlidp: unknown signature method %q", method)
 	}
@@ -731,7 +737,7 @@ func generalSignatureMethod(idp *saml.IdentityProvider) string {
 
 // signingContext returns a signing context for the key, certificates and
 // signature method of idp.
-func signingContext(idp *saml.IdentityProvider) (*dsig.SigningContext, error) {
+func signingContext(idp *saml.IdentityProvider) (xmldsig.SigningContext, error) {
 	certs := make([][]byte, 0, 1+len(idp.Intermediates))
 	certs = append(certs, idp.Certificate.Raw)
 	for _, cert := range idp.Intermediates {
@@ -740,15 +746,7 @@ func signingContext(idp *saml.IdentityProvider) (*dsig.SigningContext, error) {
 	if err := idp.AlgorithmPolicy.CheckSigner(idp.Signer.Public(), generalSignatureMethod(idp)); err != nil {
 		return nil, fmt.Errorf("samlidp: cannot sign: %w", err)
 	}
-	ctx, err := xmldsig.NewSigningContext(idp.Signer, certs, xmldsig.ECDSAEncoding(idp.ECDSASignatureEncoding))
-	if err != nil {
-		return nil, err
-	}
-	ctx.Canonicalizer = dsig.MakeC14N10ExclusiveCanonicalizerWithPrefixList("")
-	if err := ctx.SetSignatureMethod(generalSignatureMethod(idp)); err != nil {
-		return nil, err
-	}
-	return ctx, nil
+	return xmldsig.NewSigningContext(idp.Signer, certs, generalSignatureMethod(idp), xmldsig.ECDSAEncoding(idp.ECDSASignatureEncoding))
 }
 
 // signMetadata returns md as an element that carries an enveloped

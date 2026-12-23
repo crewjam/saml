@@ -146,11 +146,11 @@ func (failingSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) 
 }
 
 func TestNewSigningContext(t *testing.T) {
-	if _, err := NewSigningContext(nil, nil, ECDSARaw); err == nil {
+	if _, err := NewSigningContext(nil, nil, dsig.RSASHA256SignatureMethod, ECDSARaw); err == nil {
 		t.Error("a nil signer was accepted")
 	}
 	for _, encoding := range []ECDSAEncoding{-1, ECDSARaw + 1} {
-		if _, err := NewSigningContext(failingSigner{}, nil, encoding); err == nil {
+		if _, err := NewSigningContext(failingSigner{}, nil, dsig.ECDSASHA256SignatureMethod, encoding); err == nil {
 			t.Errorf("encoding %d was accepted", encoding)
 		}
 	}
@@ -159,7 +159,7 @@ func TestNewSigningContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, err := NewSigningContext(failingSigner{ecKey}, nil, ECDSARaw)
+	ctx, err := NewSigningContext(failingSigner{ecKey}, nil, dsig.ECDSASHA256SignatureMethod, ECDSARaw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestNewSigningContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, err = NewSigningContext(rsaKey, nil, ECDSARaw)
+	ctx, err = NewSigningContext(rsaKey, nil, dsig.RSASHA256SignatureMethod, ECDSARaw)
 	if err != nil {
 		t.Fatal(err)
 	}

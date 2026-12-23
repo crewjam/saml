@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"math/big"
-	"strings"
 
 	"github.com/beevik/etree"
 	dsig "github.com/russellhaering/goxmldsig"
@@ -120,18 +119,36 @@ const (
 	ECDSARaw // r||s
 )
 
-// NewSigningContext is dsig.NewSigningContext, except that the signatures
-// the context makes with an ECDSA key are encoded as encoding says.
-func NewSigningContext(signer crypto.Signer, certs [][]byte, encoding ECDSAEncoding) (*dsig.SigningContext, error) {
+// NewSigningContext returns a SigningContext that signs with signer and
+// method, and places certs, DER-encoded certificates with that of signer
+// first, in the KeyInfo of each signature. It uses exclusive
+// canonicalization.
+//
+// Signatures made with an ECDSA key are encoded as encoding says.
+func NewSigningContext(signer crypto.Signer, certs [][]byte, method string, encoding ECDSAEncoding) (SigningContext, error) {
 	if encoding < ECDSADefault || encoding > ECDSARaw {
 		return nil, fmt.Errorf("invalid ECDSA signature encoding %d", encoding)
 	}
-	if encoding == ECDSARaw && signer != nil {
+	if signer == nil {
+		return nil, errors.New("cannot sign without a key")
+	}
+	if IsMLDSAMethod(method) {
+		return newMLDSASigningContext(signer, certs, method)
+	}
+	if encoding == ECDSARaw {
 		if pub, ok := signer.Public().(*ecdsa.PublicKey); ok {
 			signer = rawECDSASigner{signer, pub}
 		}
 	}
-	return dsig.NewSigningContext(signer, certs)
+	ctx, err := dsig.NewSigningContext(signer, certs)
+	if err != nil {
+		return nil, err
+	}
+	ctx.Canonicalizer = dsig.MakeC14N10ExclusiveCanonicalizerWithPrefixList("")
+	if err := ctx.SetSignatureMethod(method); err != nil {
+		return nil, err
+	}
+	return ctx, nil
 }
 
 // SignDetached signs content with ctx for a binding that carries a detached
@@ -140,7 +157,7 @@ func NewSigningContext(signer crypto.Signer, certs [][]byte, encoding ECDSAEncod
 // An ECDSA signature is encoded as DER, whatever the encoding ctx uses.
 // saml-bindings-2.0-os does not say which encoding to use, and OpenSAML
 // makes and accepts only DER for these bindings.
-func SignDetached(ctx *dsig.SigningContext, content string) ([]byte, error) {
+func SignDetached(ctx SigningContext, content string) ([]byte, error) {
 	sig, err := ctx.SignString(content)
 	if err != nil {
 		return nil, err
@@ -151,19 +168,15 @@ func SignDetached(ctx *dsig.SigningContext, content string) ([]byte, error) {
 	return sig, nil
 }
 
-// Validate is ctx.Validate, except that it verifies ECDSA signatures in
-// either encoding. el is not modified.
+// validateECDSA returns what validate, a ValidationContext's Validate,
+// returns for el, except that it verifies ECDSA signatures in either
+// encoding. el is not modified.
 //
 // goxmldsig 1.6.1 verifies only DER. A later version may verify only r||s,
 // and an application can use it without a change to this module, so el is
 // validated with DER and, if that fails, with r||s. A SignatureValue is not
 // covered by its own signature, and what it holds is still the same r and
 // s, so this accepts nothing that the signer did not sign.
-func Validate(ctx *dsig.ValidationContext, el *etree.Element) (*etree.Element, error) {
-	return validateECDSA(el, ctx.Validate)
-}
-
-// validateECDSA is Validate, where validate is ctx.Validate.
 func validateECDSA(el *etree.Element, validate func(*etree.Element) (*etree.Element, error)) (*etree.Element, error) {
 	der, isECDSA := reencodeSignature(el, ECDSAToDER)
 	signed, err := validate(der)
@@ -207,7 +220,7 @@ func reencodeSignature(el *etree.Element, encode func([]byte) []byte) (*etree.El
 		if method == nil || value == nil || !isECDSAMethod(method.SelectAttrValue("Algorithm", "")) {
 			continue
 		}
-		sig, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(value.Text()), ""))
+		sig, err := decodeBase64(value.Text())
 		if err != nil {
 			continue // goxmldsig reports it.
 		}

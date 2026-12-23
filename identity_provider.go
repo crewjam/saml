@@ -3,9 +3,7 @@ package saml
 import (
 	"bytes"
 	"crypto"
-	"crypto/ecdsa"
 	"crypto/rsa"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/xml"
@@ -825,6 +823,11 @@ func (idp *IdentityProvider) Metadata() *EntityDescriptor {
 			Binding:  HTTPPostSimpleSignBinding,
 			Location: idp.SSOURL.String(),
 		})
+	}
+
+	if idp.EncryptionCertificate == nil && xmldsig.MLDSAMethod(idp.Certificate.PublicKey) != "" {
+		// Nothing can be encrypted to an ML-DSA key.
+		ed.IDPSSODescriptors[0].KeyDescriptors = ed.IDPSSODescriptors[0].KeyDescriptors[:1]
 	}
 
 	for _, cert := range idp.ExtraCertificates {
@@ -2376,28 +2379,24 @@ func (req *IdpAuthnRequest) MakeResponse() error {
 }
 
 // signingContext will create a signing context for the request.
-func (req *IdpAuthnRequest) signingContext() (*dsig.SigningContext, error) {
+func (req *IdpAuthnRequest) signingContext() (xmldsig.SigningContext, error) {
 	return req.IDP.signingContext(req.ServiceProviderMetadata)
 }
 
 // signingContext returns a signing context for the IdP's key and certificate,
 // to sign a message for the service provider whose metadata is peer. If
 // there is no such service provider, as for metadata, peer is nil.
-func (idp *IdentityProvider) signingContext(peer *EntityDescriptor) (*dsig.SigningContext, error) {
+func (idp *IdentityProvider) signingContext(peer *EntityDescriptor) (xmldsig.SigningContext, error) {
 	// A typed-nil key (for example the *rsa.PrivateKey returned by a failed
 	// x509.ParsePKCS1PrivateKey call) is not == nil but panics when used to
 	// sign, so check for that explicitly and return an error instead.
 	signer := idp.Signer
-	useSigner := !signerutil.IsNil(signer)
-	if !useSigner {
+	if signerutil.IsNil(signer) {
 		key, _ := idp.Key.(crypto.Signer)
 		if signerutil.IsNil(key) {
 			return nil, errors.New("cannot sign: IdentityProvider.Key and IdentityProvider.Signer are both nil or invalid")
 		}
-		// The key store used for Key below holds only RSA keys.
-		if _, ok := key.Public().(*ecdsa.PublicKey); ok {
-			signer, useSigner = key, true
-		}
+		signer = key
 	}
 	if idp.Certificate == nil {
 		return nil, errors.New("cannot sign: IdentityProvider.Certificate is nil")
@@ -2410,42 +2409,17 @@ func (idp *IdentityProvider) signingContext(peer *EntityDescriptor) (*dsig.Signi
 		certificates = append(certificates, cert.Raw)
 	}
 
-	var signingContext *dsig.SigningContext
-	var err error
-	// If signer is set, use it instead of the private key.
-	if useSigner {
-		signingContext, err = xmldsig.NewSigningContext(signer, certificates, idp.ecdsaEncodingFor(peer))
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		keyPair := tls.Certificate{
-			Certificate: certificates,
-			PrivateKey:  idp.Key,
-			Leaf:        idp.Certificate,
-		}
-		keyStore := dsig.TLSCertKeyStore(keyPair)
-
-		signingContext = dsig.NewDefaultSigningContext(keyStore)
-	}
-
-	publicKey := idp.Certificate.PublicKey
-	if useSigner {
-		publicKey = signer.Public()
-	}
 	signatureMethod := idp.SignatureMethod
 	if signatureMethod == "" {
-		signatureMethod = idp.AlgorithmPolicy.DefaultSignatureMethod(publicKey, spAlgorithmSupport(peer)...)
+		signatureMethod = idp.AlgorithmPolicy.DefaultSignatureMethod(signer.Public(), spAlgorithmSupport(peer)...)
 	}
-
-	signingContext.Canonicalizer = dsig.MakeC14N10ExclusiveCanonicalizerWithPrefixList(canonicalizerPrefixList)
-	if err := signingContext.SetSignatureMethod(signatureMethod); err != nil {
+	signingContext, err := xmldsig.NewSigningContext(signer, certificates, signatureMethod, idp.ecdsaEncodingFor(peer))
+	if err != nil {
 		return nil, err
 	}
-	if err := idp.AlgorithmPolicy.CheckSigner(publicKey, signatureMethod); err != nil {
+	if err := idp.AlgorithmPolicy.CheckSigner(signer.Public(), signatureMethod); err != nil {
 		return nil, fmt.Errorf("cannot sign: %w", err)
 	}
-
 	return signingContext, nil
 }
 
