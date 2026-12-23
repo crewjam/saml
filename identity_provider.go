@@ -2404,7 +2404,9 @@ func (idp *IdentityProvider) signingContext() (*dsig.SigningContext, error) {
 }
 
 // defaultAttributeConsumingService returns the SP's AttributeConsumingService
-// marked isDefault, else its first one, else an empty one.
+// that is the default: the first one marked isDefault="true", else the first
+// one not marked isDefault="false", else the first one (saml-metadata §2.4.4,
+// as amended by erratum E87). It returns an empty one if there is none.
 func defaultAttributeConsumingService(spSSODescriptor *SPSSODescriptor) *AttributeConsumingService {
 	if spSSODescriptor == nil || len(spSSODescriptor.AttributeConsumingServices) == 0 {
 		return &AttributeConsumingService{}
@@ -2412,6 +2414,12 @@ func defaultAttributeConsumingService(spSSODescriptor *SPSSODescriptor) *Attribu
 	for i := range spSSODescriptor.AttributeConsumingServices {
 		acs := spSSODescriptor.AttributeConsumingServices[i]
 		if acs.IsDefault != nil && *acs.IsDefault {
+			return &acs
+		}
+	}
+	for i := range spSSODescriptor.AttributeConsumingServices {
+		acs := spSSODescriptor.AttributeConsumingServices[i]
+		if acs.IsDefault == nil {
 			return &acs
 		}
 	}
