@@ -495,7 +495,8 @@ func (t *Tracker) chooseSlot(r *http.Request) (int, error) {
 // handle's slot holds a cookie that is not valid, and, with RecordTaken,
 // ErrTaken if it was already taken, or another error if it cannot be
 // recorded. It clears the cookie in all those cases but the first, which
-// leaves the slot to the request in it.
+// leaves the slot to the request in it, and ErrInvalid: another IdP of the
+// host, with another key, may have set the cookie that is not valid.
 func (t *Tracker) Take(w http.ResponseWriter, r *http.Request, handle string) (*samlidp.AuthnRequest, error) {
 	name, p, err := t.find(r, handle)
 	if name != "" {
@@ -543,7 +544,7 @@ func (t *Tracker) Peek(r *http.Request, handle string) (*samlidp.AuthnRequest, e
 
 // find returns the payload of the cookie of r that handle names. name is
 // the name of a cookie to clear: that of the handle's slot, if it holds
-// the request but it expired, or a cookie that is not valid.
+// the request, whether it expired or not.
 func (t *Tracker) find(r *http.Request, handle string) (name string, _ payload, _ error) {
 	slotText, token, ok := strings.Cut(handle, ".")
 	if !ok || len(token) != base64.RawURLEncoding.EncodedLen(tokenSize) {
@@ -588,7 +589,9 @@ func (t *Tracker) find(r *http.Request, handle string) (name string, _ payload, 
 	case other:
 		return "", payload{}, ErrNotFound
 	case invalid:
-		return name, payload{}, ErrInvalid
+		// Left in place: a cookie made with another key may be the request
+		// of another IdP whose cookies the browser also sends to this one.
+		return "", payload{}, ErrInvalid
 	default:
 		return "", payload{}, ErrNotFound
 	}

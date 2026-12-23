@@ -61,7 +61,9 @@
 // read or rewrite the others, which the browser sends to the ACS only.
 // Find finds the login whose RelayState is that of the Response among the
 // slots, and Forget clears its slot once the Response is verified.
-// Find also clears the slots of expired and invalid logins.
+// Find also clears the slots of expired logins. A cookie that is not valid
+// it does not clear: another SP of the host, with another key, may have
+// set it for a login of its own, and it expires by itself.
 //
 // However many logins a browser starts and abandons, it sends the ACS at
 // most one cookie per slot: with a 26-character RelayState, such as
@@ -553,8 +555,10 @@ func (t *Tracker) Remember(w http.ResponseWriter, msg *samlsp.Message, data stri
 // Forget once ParseResponse has accepted the Response: a Response that
 // fails, such as a junk one that a site made the browser post with the
 // user's RelayState, then leaves the login in progress for the real one.
-// Find clears, with w, the slots of expired and invalid logins, which no
-// Response can use, but no slot of a login in progress.
+// Find clears, with w, the slot of an expired login, which no Response
+// can use, and only if the browser sent no other cookie of that name. It
+// never clears the slot of a login in progress, nor a cookie that is not
+// valid: that one may belong to another SP.
 //
 // It returns ErrNotFound if there is no login in progress for the
 // RelayState in this browser, and ErrInvalid if there is none and the
@@ -575,17 +579,21 @@ func (t *Tracker) Find(w http.ResponseWriter, r *http.Request) (*Login, error) {
 	var (
 		login            *Login
 		expired, invalid bool
-		stale            []string // the slots of expired and invalid logins
+		stale            []string           // the slots of expired logins
+		sent             = map[string]int{} // the number of cookies the browser sent of each slot
 	)
 	for _, c := range r.Cookies() {
 		if !t.isSlot(c.Name) {
 			continue
 		}
+		sent[c.Name]++
 		p, ok := t.open(c.Name, c.Value)
 		switch {
 		case !ok:
+			// Left in place: a cookie made with another key may be the
+			// login in progress of another SP whose cookies the browser
+			// also sends to this ACS.
 			invalid = invalid || c.Name == own
-			stale = append(stale, c.Name)
 		case now >= p.Expires:
 			expired = expired || subtle.ConstantTimeCompare([]byte(p.RelayState), []byte(relayState)) == 1
 			stale = append(stale, c.Name)
@@ -599,11 +607,11 @@ func (t *Tracker) Find(w http.ResponseWriter, r *http.Request) (*Login, error) {
 		}
 	}
 	// A browser may send two cookies of one name, such as one tossed by
-	// another host of the domain: clearing either clears the login's.
-	cleared := map[string]bool{}
+	// another host of the domain, or one set by an SP at a path above this
+	// one. A cookie is cleared by its name, which cannot tell the two
+	// apart, and the second may be a login in progress: leave both.
 	for _, name := range stale {
-		if !cleared[name] && (login == nil || name != login.slot) {
-			cleared[name] = true
+		if sent[name] == 1 {
 			http.SetCookie(w, t.cookie(name, "", -1))
 		}
 	}

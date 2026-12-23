@@ -433,9 +433,11 @@ func TestTamper(t *testing.T) {
 	if _, err := b.take(tr, handle); !errors.Is(err, idppending.ErrInvalid) {
 		t.Errorf("Take of a truncated cookie: %v, want ErrInvalid", err)
 	}
-	if len(b.cookies) != 0 {
-		t.Errorf("Take left the invalid cookie: %v", b.cookies)
+	// Another IdP of the host may have set it.
+	if len(b.cookies) != 1 {
+		t.Errorf("Take cleared the invalid cookie: %v", b.cookies)
 	}
+	delete(b.cookies, name)
 
 	// A cookie made with another key is not valid either.
 	other, err := idppending.New(newConfig(t, t0), otherKey)
@@ -445,6 +447,28 @@ func TestTamper(t *testing.T) {
 	handle = b.remember(t, other, simpleRequest("id-1", "s"))
 	if _, err := tr.Peek(b.request(), handle); !errors.Is(err, idppending.ErrInvalid) {
 		t.Errorf("Peek of another key's cookie: %v, want ErrInvalid", err)
+	}
+}
+
+// TestTakeSparesOtherIDP checks that Take, given a handle that is not its
+// own, does not clear the cookie that another IdP of the host made with
+// another key, so that the request can still be taken at that IdP.
+func TestTakeSparesOtherIDP(t *testing.T) {
+	tr := newTracker(t, newConfig(t, t0))
+	other, err := idppending.New(newConfig(t, t0), otherKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newBrowser()
+	handle := b.remember(t, other, simpleRequest("id-1", "s"))
+	slot, token, _ := strings.Cut(handle, ".")
+	for _, h := range []string{handle, slot + "." + strings.Repeat("A", len(token))} {
+		if _, err := b.take(tr, h); !errors.Is(err, idppending.ErrInvalid) {
+			t.Errorf("Take(%s) of another IdP's cookie: %v, want ErrInvalid", h, err)
+		}
+	}
+	if req, err := b.take(other, handle); err != nil || req.ID != "id-1" {
+		t.Errorf("Take at the IdP of the request = %+v, %v", req, err)
 	}
 }
 
