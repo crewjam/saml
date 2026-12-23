@@ -3,6 +3,7 @@ package samlsp
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -22,6 +23,7 @@ import (
 	"github.com/crewjam/saml"
 	"github.com/crewjam/saml/internal/signerutil"
 	"github.com/crewjam/saml/internal/timelimit"
+	"github.com/crewjam/saml/internal/xmldsig"
 	"github.com/crewjam/saml/x/samlsp/replay"
 )
 
@@ -474,17 +476,22 @@ func checkSignatureMethod(method string, key crypto.Signer) error {
 		return errors.New("samlsp: WithSignatureMethod needs an RSA or ECDSA key (see WithSigningKey)")
 	}
 	_, isRSA := key.Public().(*rsa.PublicKey)
+	_, isECDSA := key.Public().(*ecdsa.PublicKey)
 	switch method {
 	case dsig.RSASHA256SignatureMethod, dsig.RSASHA384SignatureMethod, dsig.RSASHA512SignatureMethod:
 		if !isRSA {
 			return fmt.Errorf("samlsp: signature method %s needs an RSA key", method)
 		}
 	case dsig.ECDSASHA256SignatureMethod, dsig.ECDSASHA384SignatureMethod, dsig.ECDSASHA512SignatureMethod:
-		if isRSA {
+		if !isECDSA {
 			return fmt.Errorf("samlsp: signature method %s needs an ECDSA key", method)
 		}
 	case dsig.RSASHA1SignatureMethod, dsig.ECDSASHA1SignatureMethod:
 		return fmt.Errorf("samlsp: SHA-1 signature method %s is refused", method)
+	case saml.MLDSA44SignatureMethod, saml.MLDSA65SignatureMethod, saml.MLDSA87SignatureMethod:
+		if xmldsig.MLDSAMethod(key.Public()) != method {
+			return fmt.Errorf("samlsp: signature method %s needs an ML-DSA key of that size", method)
+		}
 	default:
 		return fmt.Errorf("samlsp: unknown signature method %q", method)
 	}

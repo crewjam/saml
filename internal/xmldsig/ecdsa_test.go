@@ -9,6 +9,8 @@ import (
 	"crypto/rsa"
 	"io"
 	"testing"
+
+	dsig "github.com/russellhaering/goxmldsig"
 )
 
 func TestECDSAEncodings(t *testing.T) {
@@ -79,7 +81,7 @@ func (failingSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) 
 }
 
 func TestNewSigningContext(t *testing.T) {
-	if _, err := NewSigningContext(nil, nil, false); err == nil {
+	if _, err := NewSigningContext(nil, nil, dsig.RSASHA256SignatureMethod, false); err == nil {
 		t.Error("a nil signer was accepted")
 	}
 
@@ -87,7 +89,7 @@ func TestNewSigningContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, err := NewSigningContext(failingSigner{ecKey}, nil, false)
+	ctx, err := NewSigningContext(failingSigner{ecKey}, nil, dsig.ECDSASHA256SignatureMethod, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +101,7 @@ func TestNewSigningContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, err = NewSigningContext(rsaKey, nil, false)
+	ctx, err = NewSigningContext(rsaKey, nil, dsig.RSASHA256SignatureMethod, false)
 	if err != nil {
 		t.Fatal(err)
 	}

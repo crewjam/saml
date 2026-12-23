@@ -197,9 +197,7 @@ func checkXML(el *etree.Element, certs []*x509.Certificate) *Check {
 		// Check the signature itself, whatever the time: whether the
 		// certificate has expired is reported separately.
 		ctx.Clock = dsig.NewFakeClockAt(cert.NotBefore.Add(cert.NotAfter.Sub(cert.NotBefore) / 2))
-		detached := detach(el)
-		xmldsig.NormalizeSignature(detached)
-		if _, err := ctx.Validate(detached); err != nil {
+		if _, err := xmldsig.Validate(ctx, detach(el)); err != nil {
 			lastErr = err
 			continue
 		}
@@ -215,6 +213,9 @@ func checkXML(el *etree.Element, certs []*x509.Certificate) *Check {
 // checkDetached checks a binding signature with each of certs.
 func checkDetached(d *detached, certs []*x509.Certificate) *Check {
 	alg, ok := detachedAlgorithms[d.sigAlg]
+	if !ok {
+		alg, ok = xmldsig.MLDSAX509Algorithm(d.sigAlg)
+	}
 	if !ok {
 		return &Check{Error: fmt.Sprintf("unsupported SigAlg %q", d.sigAlg)}
 	}

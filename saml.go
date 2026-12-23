@@ -357,6 +357,14 @@
 //
 // It applies to what is accepted and to what is sent. saml.CNSA1AlgorithmPolicy() allows only the algorithms of NSA's CNSA 1.0 suite; many identity providers sign with SHA-256 and are refused by it. The core package sets no limit by default, and x/samlsp and x/samlidp refuse RSA keys smaller than 2048 bits.
 //
+// # Experimental: ML-DSA signatures
+//
+// With Go 1.27 or later, signatures can be made and verified with ML-DSA (FIPS 204), the post-quantum algorithm that NSA's CNSA 2.0 suite requires. It is off unless you allow it:
+//
+//	policy := &saml.AlgorithmPolicy{MinRSAKeySize: 2048, AllowExperimentalMLDSA: true}
+//
+// Then use a *mldsa.PrivateKey and its certificate as the signing key. The identifiers come from an individual Internet-Draft, [draft-eastlake-rfc9231bis-xmlsec-uris-12], and may change; if they do, this package follows without supporting the old ones. Few other implementations support them yet. Prefer the HTTP-POST binding, since an ML-DSA-87 signature adds more than 6 KB to a redirect URL. An ML-DSA key cannot be used to encrypt, so service providers still need an RSA key for that. An identity provider with an ML-DSA key also needs LogoutStateKey for logouts that go through the browser. The sessions of the older package samlsp need an RSA or ECDSA key.
+//
 // When no signature method is configured, it is the first one that the peer's metadata lists ([Metadata Profile for Algorithm Support]) that suits the key, or else SHA-256, SHA-384 for a P-384 key and SHA-512 for a P-521 key. Set PublishAlgorithms to list the accepted algorithms in your own metadata; x/samlsp and x/samlidp do.
 //
 // ECDSA signatures in XML are encoded as [XML Signature 1.1] §6.4.3 requires, as the concatenation of r and s. Versions 0.6.4 and earlier made and accepted only ASN.1 DER, which other implementations refuse. Both encodings are now accepted; set ServiceProvider.ECDSASignatureDER or IdentityProvider.ECDSASignatureDER to keep sending DER to a peer that runs one of those versions. ECDSA signatures of the HTTP-Redirect and HTTP-POST-SimpleSign bindings, whose encoding the bindings do not specify, are sent as DER, as OpenSAML does, and accepted in either encoding.
@@ -394,6 +402,7 @@
 // [interoperable SAML]: https://kantarainitiative.github.io/SAMLprofiles/saml2int.html
 // [sstc-saml-binding-simplesign-cs-01]: https://docs.oasis-open.org/security/saml/Post2.0/sstc-saml-binding-simplesign-cs-01.pdf
 // [SAMLConformance]: http://docs.oasis-open.org/security/saml/v2.0/saml-conformance-2.0-os.pdf
+// [draft-eastlake-rfc9231bis-xmlsec-uris-12]: https://www.ietf.org/archive/id/draft-eastlake-rfc9231bis-xmlsec-uris-12.txt
 // [Metadata Profile for Algorithm Support]: https://docs.oasis-open.org/security/saml/Post2.0/sstc-saml-metadata-algsupport-v1.0-cs01.html
 // [XML Signature 1.1]: https://www.w3.org/TR/xmldsig-core1/#sec-ECDSA
 // [SAMLCore]: http://docs.oasis-open.org/security/saml/v2.0/saml-core-2.0-os.pdf

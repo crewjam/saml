@@ -26,6 +26,7 @@ import (
 	"github.com/beevik/etree"
 
 	"github.com/crewjam/saml/internal/signerutil"
+	"github.com/crewjam/saml/internal/xmldsig"
 	"github.com/crewjam/saml/internal/xmlroundtrip"
 )
 
@@ -1133,6 +1134,8 @@ func (idp *IdentityProvider) openLogoutState(sealed []byte) ([]byte, error) {
 	return plaintext, nil
 }
 
+var errLogoutStateKeyRequired = errors.New("with an ML-DSA key, logouts that go through the browser need IdentityProvider.LogoutStateKey")
+
 // logoutStateSigner returns the key the IdP signs with.
 func (idp *IdentityProvider) logoutStateSigner() (crypto.Signer, error) {
 	if !signerutil.IsNil(idp.Signer) {
@@ -1187,6 +1190,14 @@ func (idp *IdentityProvider) encodeLogoutState(state *logoutState) (string, erro
 		}
 		encoded = logoutStateEncryptedPrefix + base64.RawURLEncoding.EncodeToString(sealed)
 	}
+	if xmldsig.MLDSAMethod(signer.Public()) != "" {
+		// An ML-DSA signature does not fit in a cookie. LogoutStateKey
+		// authenticates the state too: only the IdP has it.
+		if idp.LogoutStateKey == nil {
+			return "", errLogoutStateKeyRequired
+		}
+		return encoded + ".", nil
+	}
 	digest := sha256.Sum256([]byte(logoutStateSignaturePrefix + encoded))
 	signature, err := signer.Sign(idp.randReader(), digest[:], crypto.SHA256)
 	if err != nil {
@@ -1219,7 +1230,14 @@ func (idp *IdentityProvider) decodeLogoutState(value string) (*logoutState, erro
 			err = errors.New("ecdsa: verification error")
 		}
 	default:
-		err = fmt.Errorf("unsupported key type %T", publicKey)
+		switch {
+		case xmldsig.MLDSAMethod(publicKey) == "":
+			err = fmt.Errorf("unsupported key type %T", publicKey)
+		case !strings.HasPrefix(encoded, logoutStateEncryptedPrefix):
+			err = errLogoutStateKeyRequired
+		default:
+			// openLogoutState authenticates it (see encodeLogoutState).
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("invalid logout state signature: %w", err)

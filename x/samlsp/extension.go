@@ -221,12 +221,8 @@ func signElement(sp *saml.ServiceProvider, el *etree.Element) (*etree.Element, e
 	if !canSign(sp.Key) || sp.SignatureMethod == "" {
 		return nil, errors.New("samlsp: SignElement needs an RSA or ECDSA key (see WithSigningKey)")
 	}
-	signingContext, err := saml.GetSigningContext(sp)
-	if err != nil {
-		return nil, err
-	}
 	signed := el.Copy()
-	sig, err := signingContext.ConstructSignature(signed, true)
+	sig, err := sp.SignElement(signed)
 	if err != nil {
 		return nil, err
 	}

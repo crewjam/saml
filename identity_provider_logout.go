@@ -530,7 +530,7 @@ func (req *IdpLogoutRequest) WriteLogoutResponse(w http.ResponseWriter, resp *Lo
 	}
 }
 
-func (req *IdpLogoutRequest) writeRedirectLogoutResponse(w http.ResponseWriter, resp *LogoutResponse, signingContext *dsig.SigningContext) error {
+func (req *IdpLogoutRequest) writeRedirectLogoutResponse(w http.ResponseWriter, resp *LogoutResponse, signingContext xmldsig.SigningContext) error {
 	unsigned := *resp
 	unsigned.Signature = nil
 	encoded, err := deflateAndEncode(unsigned.Element())
@@ -550,7 +550,7 @@ func (req *IdpLogoutRequest) writeRedirectLogoutResponse(w http.ResponseWriter, 
 	return nil
 }
 
-func (req *IdpLogoutRequest) writePostLogoutResponse(w http.ResponseWriter, resp *LogoutResponse, signingContext *dsig.SigningContext) error {
+func (req *IdpLogoutRequest) writePostLogoutResponse(w http.ResponseWriter, resp *LogoutResponse, signingContext xmldsig.SigningContext) error {
 	signed, err := signingContext.SignEnveloped(resp.Element())
 	if err != nil {
 		return err
@@ -766,12 +766,11 @@ func verifiedEnvelopedElement(el *etree.Element, certs []*x509.Certificate, cloc
 	// See ServiceProvider.validateSignature: without a certificate in
 	// KeyInfo, dsig can only pick the certificate itself if it trusts
 	// exactly one.
-	xmldsig.NormalizeSignature(el)
 	var signed *etree.Element
 	if noCertInKeyInfo && len(certs) > 1 {
 		signed, err = validatedWithEachCert(validationContext, certs, el)
 	} else {
-		signed, err = validationContext.Validate(el)
+		signed, err = xmldsig.Validate(validationContext, el)
 	}
 	if err != nil {
 		return nil, err

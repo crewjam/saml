@@ -34,8 +34,6 @@ package artifact
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/rsa"
 	"crypto/sha1" //nolint:gosec // SAML type 0x0004 artifacts identify their source by SHA-1 (saml-bindings §3.6.4)
 	"crypto/x509"
 	"encoding/base64"
@@ -52,7 +50,6 @@ import (
 	dsig "github.com/russellhaering/goxmldsig"
 
 	"github.com/crewjam/saml"
-	"github.com/crewjam/saml/internal/signerutil"
 	"github.com/crewjam/saml/internal/timelimit"
 	"github.com/crewjam/saml/internal/xmlroundtrip"
 	"github.com/crewjam/saml/x/samlsp"
@@ -301,16 +298,9 @@ func clockNow(clock *dsig.Clock) time.Time {
 }
 
 // canSign reports whether key can sign the ArtifactResponses: it is an
-// RSA or ECDSA key, the kinds XML signatures support here.
+// RSA, ECDSA or ML-DSA key, the kinds XML signatures support here.
 func canSign(key crypto.Signer) bool {
-	if signerutil.IsNil(key) {
-		return false
-	}
-	switch key.Public().(type) {
-	case *rsa.PublicKey, *ecdsa.PublicKey:
-		return true
-	}
-	return false
+	return (&saml.ServiceProvider{Key: key}).DefaultSignatureMethod() != ""
 }
 
 // newArtifact returns a new type 0x0004 artifact (saml-bindings §3.6.4):

@@ -10,7 +10,8 @@ import (
 	"time"
 
 	"github.com/beevik/etree"
-	dsig "github.com/russellhaering/goxmldsig"
+
+	"github.com/crewjam/saml/internal/xmldsig"
 )
 
 // This file implements the responder side of back-channel single logout at
@@ -181,7 +182,7 @@ func (idp *IdentityProvider) writeSOAPLogoutResponse(w http.ResponseWriter, req 
 // writeSOAPLogoutResponse writes resp, with an enveloped signature made with
 // signingContext, in a SOAP envelope with HTTP status 200 (saml-bindings
 // §3.2.3.3). It returns errors before it starts writing to w.
-func writeSOAPLogoutResponse(w http.ResponseWriter, resp *LogoutResponse, signingContext *dsig.SigningContext) error {
+func writeSOAPLogoutResponse(w http.ResponseWriter, resp *LogoutResponse, signingContext xmldsig.SigningContext) error {
 	signed, err := signingContext.SignEnveloped(resp.Element())
 	if err != nil {
 		return err
