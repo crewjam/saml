@@ -128,6 +128,9 @@ func encrypterWithRand(enc xmlenc.Encrypter, randReader io.Reader) xmlenc.Encryp
 			e.Rand = randReader
 		}
 		return e
+	case mlkemEncrypter:
+		e.Rand = randReader
+		return e
 	case *xmlenc.RSA:
 		if e != nil && e.Rand == nil {
 			c := *e

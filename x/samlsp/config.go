@@ -25,6 +25,7 @@ import (
 	"github.com/crewjam/saml/internal/timelimit"
 	"github.com/crewjam/saml/internal/xmldsig"
 	"github.com/crewjam/saml/x/samlsp/replay"
+	"github.com/crewjam/saml/xmlenc"
 )
 
 // Config is a SAML service provider (SP) and the identity provider (IdP)
@@ -39,6 +40,7 @@ type Config struct {
 	certificate            *x509.Certificate
 	intermediates          []*x509.Certificate
 	decryptionKeys         []*rsa.PrivateKey
+	mlkemKeys              []crypto.Decapsulator
 	encryptionKey          *rsa.PrivateKey
 	encryptionCert         *x509.Certificate
 	signRequests           bool
@@ -164,6 +166,9 @@ func New(entityID string, identityProvider MetadataFunc, opts ...Option) (*Confi
 			}
 		}
 	}
+	if err := c.checkMLKEMKeys(); err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -287,6 +292,28 @@ func urlPath(u *url.URL) string {
 	return "/"
 }
 
+// checkMLKEMKeys returns an error if a key of WithExperimentalMLKEMKeys
+// cannot be used.
+func (c *Config) checkMLKEMKeys() error {
+	policy := c.spForMetadata(nil).AlgorithmPolicy
+	for _, key := range c.mlkemKeys {
+		if key == nil {
+			return errors.New("samlsp: WithExperimentalMLKEMKeys was given a nil key")
+		}
+		algorithm, err := xmlenc.MLKEMAlgorithm(key.Encapsulator())
+		if err != nil {
+			return fmt.Errorf("samlsp: WithExperimentalMLKEMKeys: %w", err)
+		}
+		if policy == nil || !policy.AllowExperimentalMLKEM {
+			return errors.New("samlsp: WithExperimentalMLKEMKeys needs WithAlgorithmPolicy with AllowExperimentalMLKEM")
+		}
+		if err := errors.Join(policy.CheckKeyTransport(algorithm, xmlenc.SHA384.Algorithm()), policy.CheckBlockCipher(xmlenc.AES256GCM.Algorithm())); err != nil {
+			return fmt.Errorf("samlsp: WithExperimentalMLKEMKeys: %w", err)
+		}
+	}
+	return nil
+}
+
 // checkKeys returns an error if the keys of WithEncryptionKey and
 // WithSigningKey lack their certificates, or have the wrong ones.
 func (c *Config) checkKeys() error {
@@ -343,6 +370,20 @@ func WithEncryptionKey(key *rsa.PrivateKey, cert *x509.Certificate) Option {
 func WithDecryptionKeys(keys ...*rsa.PrivateKey) Option {
 	return optionFunc(func(c *Config, _ *configOptions) {
 		c.decryptionKeys = append(c.decryptionKeys, keys...)
+	})
+}
+
+// WithExperimentalMLKEMKeys adds ML-KEM private keys, such as an
+// *mlkem.DecapsulationKey1024, that the IdP can encrypt assertions to. The
+// SP metadata publishes the public key of the first; the others are for key
+// rotation. New returns an error unless the policy of WithAlgorithmPolicy
+// sets AllowExperimentalMLKEM, which says what is experimental.
+//
+// Use WithEncryptionKey too: an IdP that does not know ML-KEM may otherwise
+// send assertions that are not encrypted.
+func WithExperimentalMLKEMKeys(keys ...crypto.Decapsulator) Option {
+	return optionFunc(func(c *Config, _ *configOptions) {
+		c.mlkemKeys = append(c.mlkemKeys, keys...)
 	})
 }
 
@@ -702,6 +743,7 @@ func (c *Config) localServiceProvider() *saml.ServiceProvider {
 		Intermediates:         slices.Clone(c.intermediates),
 		DecryptionKeys:        slices.Clone(c.decryptionKeys),
 		EncryptionKey:         c.encryptionKey,
+		ExperimentalMLKEMKeys: slices.Clone(c.mlkemKeys),
 		EncryptionCertificate: c.encryptionCert,
 		HTTPClient:            c.httpClient,
 		AcsURL:                c.acsURL,

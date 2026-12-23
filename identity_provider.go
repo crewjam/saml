@@ -425,6 +425,14 @@ type IdentityProvider struct {
 	// decrypted, or when Key cannot decrypt (see EncryptionCertificate).
 	DecryptionKeys []*rsa.PrivateKey
 
+	// ExperimentalMLKEMKeys are ML-KEM private keys, such as an
+	// *mlkem.DecapsulationKey1024, that also decrypt what service providers
+	// encrypt to the IdP. The metadata publishes the public key of the
+	// first; the others are for key rotation. They are used only if
+	// AlgorithmPolicy.AllowExperimentalMLKEM is set, which says what is
+	// experimental.
+	ExperimentalMLKEMKeys []crypto.Decapsulator
+
 	// LimitRelayStateLength, if true, makes NewIdpInitiatedRequest refuse a
 	// RelayState longer than MaxRelayStateLength (80 bytes), as the SAML
 	// bindings require of senders (saml-bindings-2.0-os §3.5.3), with an
@@ -817,6 +825,8 @@ func (idp *IdentityProvider) Metadata() *EntityDescriptor {
 		// Nothing can be encrypted to an ML-DSA key.
 		ed.IDPSSODescriptors[0].KeyDescriptors = ed.IDPSSODescriptors[0].KeyDescriptors[:1]
 	}
+
+	ed.IDPSSODescriptors[0].KeyDescriptors = append(ed.IDPSSODescriptors[0].KeyDescriptors, idp.AlgorithmPolicy.mlkemKeyDescriptors(idp.ExperimentalMLKEMKeys)...)
 
 	for _, cert := range idp.ExtraCertificates {
 		if cert == nil {
@@ -1981,7 +1991,7 @@ func (req *IdpAuthnRequest) MakeAssertionEl() error {
 	}
 	signedAssertionEl = req.Assertion.Element()
 
-	certBuf, methods, err := encryptionKey(req.SPSSODescriptor.KeyDescriptors)
+	encryptor, certBuf, err := req.algorithmPolicy().encryptionRecipient(req.SPSSODescriptor.KeyDescriptors, req.assertionEncrypter)
 	if errors.Is(err, os.ErrNotExist) {
 		req.AssertionEl = signedAssertionEl
 		return nil
@@ -1999,10 +2009,6 @@ func (req *IdpAuthnRequest) MakeAssertionEl() error {
 		}
 	}
 
-	encryptor, err := req.assertionEncrypter(methods)
-	if err != nil {
-		return err
-	}
 	encryptor = encrypterWithRand(encryptor, req.IDP.configuredRand())
 	encryptedDataEl, err := req.algorithmPolicy().encrypt(encryptor, certBuf, signedAssertionBuf)
 	if err != nil {
@@ -2032,14 +2038,10 @@ func (req *IdpAuthnRequest) encryptSubjectNameID() error {
 	if subject == nil || subject.NameID == nil || subject.EncryptedID != nil || req.SPSSODescriptor == nil || !req.requestsEncryptedNameID() {
 		return nil
 	}
-	cert, methods, err := encryptionKey(req.SPSSODescriptor.KeyDescriptors)
+	encrypter, cert, err := req.algorithmPolicy().encryptionRecipient(req.SPSSODescriptor.KeyDescriptors, req.assertionEncrypter)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
-		return err
-	}
-	encrypter, err := req.assertionEncrypter(methods)
-	if err != nil {
 		return err
 	}
 	encryptedID, err := encryptIdentifier(subject.NameID.Element(), cert, encrypterWithRand(encrypter, req.IDP.configuredRand()), req.algorithmPolicy())
