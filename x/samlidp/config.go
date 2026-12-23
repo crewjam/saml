@@ -740,7 +740,7 @@ func signingContext(idp *saml.IdentityProvider) (*dsig.SigningContext, error) {
 	if err := idp.AlgorithmPolicy.CheckSigner(idp.Signer.Public(), generalSignatureMethod(idp)); err != nil {
 		return nil, fmt.Errorf("samlidp: cannot sign: %w", err)
 	}
-	ctx, err := xmldsig.NewSigningContext(idp.Signer, certs, idp.ECDSASignatureDER)
+	ctx, err := xmldsig.NewSigningContext(idp.Signer, certs, xmldsig.ECDSAEncoding(idp.ECDSASignatureEncoding))
 	if err != nil {
 		return nil, err
 	}
