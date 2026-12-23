@@ -109,10 +109,14 @@ func (m *EntitiesDescriptor) UnmarshalXML(d *xml.Decoder, start xml.StartElement
 		d := time.Duration(*aux.CacheDuration)
 		m.CacheDuration = &d
 	}
+	declared := declaredNamespaces(start.Attr)
+	if len(declared) == 0 {
+		return nil
+	}
 	var resolve func(ed *EntitiesDescriptor)
 	resolve = func(ed *EntitiesDescriptor) {
 		for i := range ed.EntityDescriptors {
-			resolveRoleDescriptorTypes(&ed.EntityDescriptors[i], start.Attr)
+			resolveRoleDescriptorTypes(&ed.EntityDescriptors[i], declared)
 		}
 		for i := range ed.EntitiesDescriptors {
 			resolve(&ed.EntitiesDescriptors[i])
@@ -278,7 +282,7 @@ func (m *EntityDescriptor) UnmarshalXML(d *xml.Decoder, start xml.StartElement) 
 	for _, rd := range aux.RoleDescriptors {
 		m.RoleDescriptors = append(m.RoleDescriptors, RoleDescriptor(rd))
 	}
-	resolveRoleDescriptorTypes(m, start.Attr)
+	resolveRoleDescriptorTypes(m, declaredNamespaces(start.Attr))
 	m.ValidUntil = time.Time(aux.ValidUntil)
 	m.CacheDuration = time.Duration(aux.CacheDuration)
 	m.ContactPerson = nil
@@ -1213,9 +1217,10 @@ func (m *roleDescriptorXML) UnmarshalXML(d *xml.Decoder, start xml.StartElement)
 	unmarshalRoleDescriptorAttrs((*RoleDescriptor)(m), aux.ValidUntil, aux.CacheDuration)
 	m.Signature = (*etree.Element)(aux.Signature)
 	m.XSIType = xml.Name{}
+	declared := declaredNamespaces(start.Attr)
 	for _, attr := range start.Attr {
 		if attr.Name.Space == xsiNamespaceURI && attr.Name.Local == "type" {
-			m.XSIType = resolveQName(xml.Name{Local: attr.Value}, start.Attr)
+			m.XSIType = resolveQName(xml.Name{Local: attr.Value}, declared)
 		}
 	}
 	return nil
@@ -1225,32 +1230,59 @@ func (m *roleDescriptorXML) UnmarshalXML(d *xml.Decoder, start xml.StartElement)
 // attribute of a RoleDescriptor element.
 const xsiTypePrefix = "xsitype"
 
+// declaredNamespaces returns the namespace declarations among attrs, the
+// attributes of a single element, as a map from prefix to namespace. It
+// returns nil if there are none. Where a prefix is declared more than once,
+// the first declaration is the one kept.
+//
+// Callers collect the declarations of an element once and look prefixes up
+// in the result. Scanning attrs again for every RoleDescriptor in the element
+// takes time proportional to the number of attributes multiplied by the
+// number of RoleDescriptors, and nothing but the size of the document bounds
+// either.
+func declaredNamespaces(attrs []xml.Attr) map[string]string {
+	var declared map[string]string
+	for _, attr := range attrs {
+		if attr.Name.Space != "xmlns" {
+			continue
+		}
+		if declared == nil {
+			declared = map[string]string{}
+		}
+		if _, ok := declared[attr.Name.Local]; !ok {
+			declared[attr.Name.Local] = attr.Value
+		}
+	}
+	return declared
+}
+
 // resolveQName resolves the prefix of an unresolved QName (one with an empty
 // Space and a prefixed Local, as RoleDescriptor.XSIType holds it) with the
-// namespace declarations in attrs. It returns name unchanged if it has no
-// prefix or attrs does not declare it.
-func resolveQName(name xml.Name, attrs []xml.Attr) xml.Name {
-	if name.Space != "" {
+// namespace declarations in declared, as declaredNamespaces returns them. It
+// returns name unchanged if it has no prefix or declared has no entry for it.
+func resolveQName(name xml.Name, declared map[string]string) xml.Name {
+	if name.Space != "" || len(declared) == 0 {
 		return name
 	}
 	prefix, local, ok := strings.Cut(name.Local, ":")
 	if !ok {
 		return name
 	}
-	for _, attr := range attrs {
-		if attr.Name.Space == "xmlns" && attr.Name.Local == prefix {
-			return xml.Name{Space: attr.Value, Local: local}
-		}
+	if space, ok := declared[prefix]; ok {
+		return xml.Name{Space: space, Local: local}
 	}
 	return name
 }
 
 // resolveRoleDescriptorTypes resolves the prefixes of the XSIType of the
 // RoleDescriptors of ed that are still unresolved, with the namespace
-// declarations in attrs (those of an enclosing element).
-func resolveRoleDescriptorTypes(ed *EntityDescriptor, attrs []xml.Attr) {
+// declarations in declared (those of an enclosing element).
+func resolveRoleDescriptorTypes(ed *EntityDescriptor, declared map[string]string) {
+	if len(declared) == 0 {
+		return
+	}
 	for i := range ed.RoleDescriptors {
-		ed.RoleDescriptors[i].XSIType = resolveQName(ed.RoleDescriptors[i].XSIType, attrs)
+		ed.RoleDescriptors[i].XSIType = resolveQName(ed.RoleDescriptors[i].XSIType, declared)
 	}
 }
 
