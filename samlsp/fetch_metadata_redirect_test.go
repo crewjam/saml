@@ -64,13 +64,10 @@ func TestFetchMetadataRefusesRedirectFromHTTPSToHTTP(t *testing.T) {
 	}
 	assert.Check(t, client.CheckRedirect == nil, "the caller's client was changed")
 
-	md, err := FetchSignedMetadata(context.Background(), client, toHTTP, certs)
+	md, err := FetchSignedMetadataByEntityID(context.Background(), client, toHTTP, entityID, certs)
 	assert.NilError(t, err)
 	assert.Check(t, is.Equal(entityID, md.EntityID))
-	md, err = FetchSignedMetadataByEntityID(context.Background(), client, toHTTP, entityID, certs)
-	assert.NilError(t, err)
-	assert.Check(t, is.Equal(entityID, md.EntityID))
-	assert.Check(t, is.Equal(int32(2), fetchedOverHTTP.Load()))
+	assert.Check(t, is.Equal(int32(1), fetchedOverHTTP.Load()))
 
 	// A redirect to https is followed, and the caller's policy still applies.
 	toHTTPS := redirect(secure.URL)

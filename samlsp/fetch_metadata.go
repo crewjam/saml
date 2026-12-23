@@ -36,7 +36,7 @@ import (
 //
 // ParseMetadata does not check a signature on the metadata, so the
 // metadata must come from a source the caller trusts. See
-// ParseSignedMetadata.
+// ParseSignedMetadataByEntityID.
 func ParseMetadata(data []byte) (*saml.EntityDescriptor, error) {
 	entity, err := samlmd.Parse(data)
 	var multiple *samlmd.MultipleIDPsError
@@ -63,22 +63,16 @@ func ParseMetadataByEntityID(data []byte, entityID string) (*saml.EntityDescript
 	return samlmd.ParseByEntityID(data, entityID)
 }
 
-// ParseSignedMetadata is ParseMetadata for metadata whose root element must
-// carry a valid enveloped XML signature made with one of certs, the IDP's
-// (or its federation's) metadata signing certificates, obtained from a
-// source the caller trusts. Only the content the signature covers is
-// parsed. See saml.VerifyMetadataSignature.
-func ParseSignedMetadata(data []byte, certs []*x509.Certificate) (*saml.EntityDescriptor, error) {
-	signed, err := saml.VerifyMetadataSignature(data, certs)
-	if err != nil {
-		return nil, err
-	}
-	return ParseMetadata(signed)
-}
-
 // ParseSignedMetadataByEntityID is ParseMetadataByEntityID for metadata
 // whose root element must carry a valid enveloped XML signature made with
-// one of certs. See ParseSignedMetadata.
+// one of certs, the IDP's (or its federation's) metadata signing
+// certificates, obtained from a source the caller trusts. Only the content
+// the signature covers is parsed. See saml.VerifyMetadataSignature.
+//
+// The entityID is required because a signature shows only who signed the
+// metadata, not which entity it describes: a federation signs the metadata
+// of all its members, and any of them could otherwise be served in place of
+// the intended IDP.
 func ParseSignedMetadataByEntityID(data []byte, entityID string, certs []*x509.Certificate) (*saml.EntityDescriptor, error) {
 	signed, err := saml.VerifyMetadataSignature(data, certs)
 	if err != nil {
@@ -97,8 +91,9 @@ func ParseSignedMetadataByEntityID(data []byte, entityID string, certs []*x509.C
 // The metadata names the certificates the service provider trusts to sign
 // assertions, so whoever controls the response controls who can log in. It
 // is not authenticated beyond what httpClient does: use an https URL, and
-// prefer FetchSignedMetadata, or metadata kept with the application. A
-// redirect from an https URL to one that is not https is not followed.
+// prefer FetchSignedMetadataByEntityID, or metadata kept with the
+// application. A redirect from an https URL to one that is not https is not
+// followed.
 //
 // If the URL comes from someone you do not fully trust and you pass an
 // httpClient, guard its dialer against reaching your own network
@@ -121,17 +116,6 @@ func FetchMetadataByEntityID(ctx context.Context, httpClient *http.Client, metad
 		return nil, err
 	}
 	return ParseMetadataByEntityID(data, entityID)
-}
-
-// FetchSignedMetadata fetches metadata from metadataURL and parses it with
-// ParseSignedMetadata: its root element must carry a valid signature made
-// with one of certs.
-func FetchSignedMetadata(ctx context.Context, httpClient *http.Client, metadataURL url.URL, certs []*x509.Certificate) (*saml.EntityDescriptor, error) {
-	data, err := fetchMetadataBytes(ctx, httpClient, metadataURL, true)
-	if err != nil {
-		return nil, err
-	}
-	return ParseSignedMetadata(data, certs)
 }
 
 // FetchSignedMetadataByEntityID fetches metadata from metadataURL and parses

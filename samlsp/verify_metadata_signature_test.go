@@ -93,12 +93,12 @@ func (s metadataSigner) sign(t *testing.T, doc string, mutate func(*etree.Elemen
 	return buf
 }
 
-func TestParseSignedMetadata(t *testing.T) {
+func TestParseSignedMetadataByEntityID(t *testing.T) {
 	signer := testMetadataSigner(t)
 	certs := []*x509.Certificate{signer.cert}
 
 	t.Run("signed EntityDescriptor", func(t *testing.T) {
-		md, err := ParseSignedMetadata(signer.sign(t, signedTestEntity, nil), certs)
+		md, err := ParseSignedMetadataByEntityID(signer.sign(t, signedTestEntity, nil), "https://idp.example.org/idp", certs)
 		assert.NilError(t, err)
 		assert.Check(t, is.Equal(md.EntityID, "https://idp.example.org/idp"))
 		assert.Assert(t, is.Len(md.IDPSSODescriptors, 1))
@@ -118,19 +118,19 @@ func TestParseSignedMetadata(t *testing.T) {
 		buf, err := doc.WriteToBytes()
 		assert.NilError(t, err)
 
-		md, err := ParseSignedMetadata(buf, certs)
+		md, err := ParseSignedMetadataByEntityID(buf, "https://idp.example.com/metadata", certs)
 		assert.NilError(t, err)
 		assert.Check(t, is.Equal(md.EntityID, "https://idp.example.com/metadata"))
 	})
 
 	t.Run("unsigned", func(t *testing.T) {
-		_, err := ParseSignedMetadata([]byte(signedTestEntity), certs)
+		_, err := ParseSignedMetadataByEntityID([]byte(signedTestEntity), "https://idp.example.org/idp", certs)
 		assert.Check(t, is.Error(err, "metadata is not signed"))
 		assert.Check(t, errors.Is(err, saml.ErrInvalidSignature))
 	})
 
 	t.Run("signed by another key", func(t *testing.T) {
-		_, err := ParseSignedMetadata(otherMetadataSigner(t).sign(t, signedTestEntity, nil), certs)
+		_, err := ParseSignedMetadataByEntityID(otherMetadataSigner(t).sign(t, signedTestEntity, nil), "https://idp.example.org/idp", certs)
 		assert.Check(t, is.ErrorContains(err, "cannot validate signature on EntityDescriptor"))
 		assert.Check(t, errors.Is(err, saml.ErrInvalidSignature))
 	})
@@ -138,12 +138,12 @@ func TestParseSignedMetadata(t *testing.T) {
 	t.Run("changed after signing", func(t *testing.T) {
 		buf := signer.sign(t, signedTestEntity, nil)
 		buf = []byte(strings.Replace(string(buf), "https://idp.example.org/sso", "https://evil.example.org/sso", 1))
-		_, err := ParseSignedMetadata(buf, certs)
+		_, err := ParseSignedMetadataByEntityID(buf, "https://idp.example.org/idp", certs)
 		assert.Check(t, is.ErrorContains(err, "cannot validate signature on EntityDescriptor"))
 	})
 
 	t.Run("no certificates", func(t *testing.T) {
-		_, err := ParseSignedMetadata(signer.sign(t, signedTestEntity, nil), nil)
+		_, err := ParseSignedMetadataByEntityID(signer.sign(t, signedTestEntity, nil), "https://idp.example.org/idp", nil)
 		assert.Check(t, is.Error(err, "cannot verify metadata signature: no certificate to verify it with"))
 	})
 
@@ -155,7 +155,7 @@ func TestParseSignedMetadata(t *testing.T) {
 		buf := signer.sign(t, signedTestEntity, func(el *etree.Element) {
 			el.CreateAttr("xmlns:entityID", "https://evil.example.org/idp")
 		})
-		md, err := ParseSignedMetadata(buf, certs)
+		md, err := ParseSignedMetadataByEntityID(buf, "https://idp.example.org/idp", certs)
 		assert.NilError(t, err)
 		assert.Check(t, is.Equal(md.EntityID, "https://idp.example.org/idp"))
 	})
@@ -165,20 +165,17 @@ func TestParseSignedMetadata(t *testing.T) {
 	t.Run("signed entity in an unsigned aggregate", func(t *testing.T) {
 		signed := signer.sign(t, signedTestEntity, nil)
 		wrapped := `<EntitiesDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata">` + string(signed) + `</EntitiesDescriptor>`
-		_, err := ParseSignedMetadata([]byte(wrapped), certs)
+		_, err := ParseSignedMetadataByEntityID([]byte(wrapped), "https://idp.example.org/idp", certs)
 		assert.Check(t, is.Error(err, "metadata is not signed"))
 	})
 
 	t.Run("not metadata", func(t *testing.T) {
-		_, err := ParseSignedMetadata([]byte(`<Response xmlns="urn:oasis:names:tc:SAML:2.0:protocol"/>`), certs)
+		_, err := ParseSignedMetadataByEntityID([]byte(`<Response xmlns="urn:oasis:names:tc:SAML:2.0:protocol"/>`), "https://idp.example.org/idp", certs)
 		assert.Check(t, is.ErrorContains(err, "expected an EntityDescriptor or EntitiesDescriptor"))
 	})
 
 	t.Run("signed aggregate", func(t *testing.T) {
 		buf := signer.sign(t, signedTestAggregate, nil)
-		_, err := ParseSignedMetadata(buf, certs)
-		assert.Check(t, is.Error(err, "metadata holds 2 entities with an IDPSSODescriptor; use ParseMetadataByEntityID to choose one"))
-
 		md, err := ParseSignedMetadataByEntityID(buf, "https://idp2.example.org/idp", certs)
 		assert.NilError(t, err)
 		assert.Check(t, is.Equal(md.IDPSSODescriptors[0].SingleSignOnServices[0].Location, "https://idp2.example.org/sso"))
@@ -227,7 +224,7 @@ func TestParseSignedMetadataIgnoresQualifiedEntityID(t *testing.T) {
 	})
 }
 
-func TestFetchSignedMetadata(t *testing.T) {
+func TestFetchSignedMetadataByEntityID(t *testing.T) {
 	signer := testMetadataSigner(t)
 	certs := []*x509.Certificate{signer.cert}
 	serve := func(body []byte) *http.Client {
@@ -237,12 +234,18 @@ func TestFetchSignedMetadata(t *testing.T) {
 	}
 	u := mustParseURL("https://idp.example.org/metadata")
 
-	md, err := FetchSignedMetadata(context.Background(), serve(signer.sign(t, signedTestEntity, nil)), u, certs)
+	md, err := FetchSignedMetadataByEntityID(context.Background(), serve(signer.sign(t, signedTestEntity, nil)), u, "https://idp.example.org/idp", certs)
 	assert.NilError(t, err)
 	assert.Check(t, is.Equal(md.EntityID, "https://idp.example.org/idp"))
 
-	_, err = FetchSignedMetadata(context.Background(), serve([]byte(signedTestEntity)), u, certs)
+	_, err = FetchSignedMetadataByEntityID(context.Background(), serve([]byte(signedTestEntity)), u, "https://idp.example.org/idp", certs)
 	assert.Check(t, is.Error(err, "metadata is not signed"))
+
+	// The same signer vouches for other entities too, such as the other
+	// members of a federation. One of them is not accepted in place of the
+	// intended IDP (GHSA-qp33-q34q-hp47).
+	_, err = FetchSignedMetadataByEntityID(context.Background(), serve(signer.sign(t, signedTestEntity, nil)), u, "https://idp1.example.org/idp", certs)
+	assert.Check(t, is.Error(err, `no entity found with entityID "https://idp1.example.org/idp"`))
 
 	md, err = FetchSignedMetadataByEntityID(context.Background(), serve(signer.sign(t, signedTestAggregate, nil)), u, "https://idp1.example.org/idp", certs)
 	assert.NilError(t, err)
