@@ -27,7 +27,8 @@ const RetryInterval = time.Minute
 //
 // The metadata is fetched when first needed. It is due again once
 // RefreshInterval, its cacheDuration or its validUntil has passed (those
-// of the entity and of its Roles). While the cached metadata is still
+// of the entity and of its Roles); a cacheDuration of zero makes it due
+// after RetryInterval. While the cached metadata is still
 // valid, callers get it at once and a single refresh runs in the
 // background; callers wait only when there is no valid metadata, and then
 // share one fetch. If a refresh fails, the cached metadata is kept until
@@ -176,7 +177,7 @@ func (r *Remote) startFetch(ctx context.Context) *fetch {
 	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), FetchTimeout)
 	go func() {
 		defer cancel()
-		md, err := r.fetch(fetchCtx)
+		md, zeroCache, err := r.fetch(fetchCtx)
 		if err != nil && r.OnFetchError != nil {
 			// Still in flight, so that calls for one Remote are never
 			// concurrent.
@@ -191,6 +192,9 @@ func (r *Remote) startFetch(ctx context.Context) *fetch {
 			r.md = md
 			r.expiresAt = r.expiry(md, now)
 			r.refreshAt = r.NextRefresh(md, now)
+			if zeroCache {
+				r.refreshAt = now.Add(r.retryInterval())
+			}
 		case r.md != nil && r.usable(now):
 			// Keep the cached metadata and retry later.
 			r.refreshAt = now.Add(r.retryInterval())
@@ -236,28 +240,32 @@ func keptError(err error) error {
 		strings.ToValidUTF8(msg[:maxKeptErrorLength], ""), len(msg)-maxKeptErrorLength)
 }
 
-func (r *Remote) fetch(ctx context.Context) (*saml.EntityDescriptor, error) {
+// fetch returns the metadata at URL, and whether it has an explicit
+// cacheDuration of zero (see zeroCacheDuration).
+func (r *Remote) fetch(ctx context.Context) (md *saml.EntityDescriptor, zeroCache bool, err error) {
 	u, err := url.Parse(r.URL)
 	if err != nil {
-		return nil, fmt.Errorf("%s: invalid metadata URL: %w", r.Prefix, err)
+		return nil, false, fmt.Errorf("%s: invalid metadata URL: %w", r.Prefix, err)
 	}
 	if !r.Signed && u.Scheme != "https" {
-		return nil, fmt.Errorf("%s: refusing to fetch metadata from %q: not an https URL, and no WithMetadataSigners", r.Prefix, u.Redacted())
+		return nil, false, fmt.Errorf("%s: refusing to fetch metadata from %q: not an https URL, and no WithMetadataSigners", r.Prefix, u.Redacted())
 	}
 	data, err := Fetch(ctx, r.httpClient(), *u, r.MaxSize, r.Accept, r.Signed)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	md, err := r.Parse(data, r.now())
+	md, err = r.Parse(data, r.now())
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if r.Signed {
 		if validUntil, _ := Validity(md, r.Roles); validUntil.IsZero() {
-			return nil, fmt.Errorf("%s: signed metadata for %q has no validUntil, so an old copy could be replayed", r.Prefix, md.EntityID)
+			return nil, false, fmt.Errorf("%s: signed metadata for %q has no validUntil, so an old copy could be replayed", r.Prefix, md.EntityID)
 		}
 	}
-	return md, nil
+	// data may hold more than a signature that Parse checked covers, but all
+	// it can do here is have the metadata fetched again after RetryInterval.
+	return md, zeroCacheDuration(data, md.EntityID, r.Roles), nil
 }
 
 // httpClient returns the client to fetch metadata with: a copy of Client,
