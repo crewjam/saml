@@ -513,7 +513,7 @@ func (req *IdpLogoutRequest) WriteLogoutResponse(w http.ResponseWriter, resp *Lo
 	if req.SLOEndpoint == nil {
 		return errors.New("no SingleLogoutService endpoint to send the logout response to; call Validate first")
 	}
-	signingContext, err := req.IDP.signingContext()
+	signingContext, err := req.IDP.signingContext(req.ServiceProviderMetadata)
 	if err != nil {
 		return err
 	}
@@ -766,12 +766,11 @@ func verifiedEnvelopedElement(el *etree.Element, certs []*x509.Certificate, cloc
 	// See ServiceProvider.validateSignature: without a certificate in
 	// KeyInfo, dsig can only pick the certificate itself if it trusts
 	// exactly one.
-	xmldsig.NormalizeSignature(el)
 	var signed *etree.Element
 	if noCertInKeyInfo && len(certs) > 1 {
 		signed, err = validatedWithEachCert(validationContext, certs, el)
 	} else {
-		signed, err = validationContext.Validate(el)
+		signed, err = xmldsig.Validate(validationContext, el)
 	}
 	if err != nil {
 		return nil, err

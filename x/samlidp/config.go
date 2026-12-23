@@ -706,7 +706,7 @@ func signingContext(idp *saml.IdentityProvider) (*dsig.SigningContext, error) {
 	for _, cert := range idp.Intermediates {
 		certs = append(certs, cert.Raw)
 	}
-	ctx, err := xmldsig.NewSigningContext(idp.Signer, certs, idp.ECDSASignatureDER)
+	ctx, err := xmldsig.NewSigningContext(idp.Signer, certs, xmldsig.ECDSAEncoding(idp.ECDSASignatureEncoding))
 	if err != nil {
 		return nil, err
 	}

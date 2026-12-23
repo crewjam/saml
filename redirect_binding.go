@@ -448,7 +448,7 @@ func (idp *IdentityProvider) RedirectBindingURL(destination, messageParam string
 	if err != nil {
 		return nil, err
 	}
-	signingContext, err := idp.signingContext()
+	signingContext, err := idp.signingContext(nil)
 	if err != nil {
 		return nil, err
 	}

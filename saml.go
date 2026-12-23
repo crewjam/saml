@@ -337,7 +337,7 @@
 //
 // # Conformance notes
 //
-// [SAMLConformance] and the bindings list algorithms an implementation MUST support. This package deliberately departs from that list where an algorithm is weak or rarely used:
+// [SAMLConformance] and the bindings list algorithms an implementation MUST support. This package deliberately departs from that list, and in one case from XML Signature, where an algorithm is weak or rarely used, or to keep working with existing peers:
 //
 //   - DSA-SHA1 signatures (SigAlg of the HTTP-Redirect and HTTP-POST-SimpleSign bindings). Required by: saml-bindings §3.4.4.1, SimpleSign §2.5. Status: Not supported: refused as an unsupported signature algorithm. Go's crypto/x509 no longer verifies DSA.
 //
@@ -347,9 +347,11 @@
 //
 //   - RSA-v1.5 (rsa-1_5) key transport. Required by: saml-conformance §4.2. Status: Implemented (xmlenc.PKCS1v15()), but not accepted for decryption unless the application calls xmlenc.RegisterDecrypter(xmlenc.PKCS1v15()): it is open to Bleichenbacher padding-oracle attacks.
 //
+//   - ECDSA signatures in XML encoded as the concatenation of r and s. Required by: [XML Signature 1.1] §6.4.3. Status: Not conformant by default: accepted, but sent as ASN.1 DER unless ECDSASignatureEncoding is ECDSASignatureXMLDSig. See below.
+//
 // RSA-SHA1 signatures, AES-128/256 (CBC and GCM) and RSA-OAEP are supported; set ServiceProvider.RejectSHA1Signatures or IdentityProvider.RejectSHA1Signatures to refuse SHA-1 signatures.
 //
-// ECDSA signatures in XML are encoded as [XML Signature 1.1] §6.4.3 requires, as the concatenation of r and s. Versions 0.6.4 and earlier made and accepted only ASN.1 DER, which other implementations refuse. Both encodings are now accepted; set ServiceProvider.ECDSASignatureDER or IdentityProvider.ECDSASignatureDER to keep sending DER to a peer that runs one of those versions. ECDSA signatures of the HTTP-Redirect and HTTP-POST-SimpleSign bindings, whose encoding the bindings do not specify, are sent as DER, as OpenSAML does, and accepted in either encoding.
+// ECDSA signatures in XML are sent as ASN.1 DER by default, which XML Signature does not allow: it requires the concatenation of r and s. The default is kept because DER is the only encoding that versions 0.6.5 and earlier, other users of goxmldsig, and ruby-saml verify. Implementations that follow XML Signature, such as libxmlsec and the one in Java, refuse it. To conform, set ServiceProvider.ECDSASignatureEncoding or IdentityProvider.ECDSASignatureEncoding to ECDSASignatureXMLDSig, or choose for each service provider with IdentityProvider.ECDSASignatureEncodingFor. Both encodings are always accepted. A later version may change the default. ECDSA signatures of the HTTP-Redirect and HTTP-POST-SimpleSign bindings, whose encoding the bindings do not specify, are sent as DER, as OpenSAML does, and accepted in either encoding.
 //
 // Time values are read leniently. [SAMLCore] §1.3.3 says they "MUST be expressed in UTC form, with no time zone component", which some implementations write with no zone designator and most with a trailing Z. Both are accepted, a time with no zone being read as UTC, and so is a time with a numeric offset, which is converted to UTC. Times are always written in UTC with Z.
 //

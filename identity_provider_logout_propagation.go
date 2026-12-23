@@ -576,7 +576,7 @@ func (idp *IdentityProvider) sendLogoutRequest(w http.ResponseWriter, r *http.Re
 		return err
 	}
 
-	write, err := idp.logoutRequestWriter(logoutRequest, endpoint.Binding)
+	write, err := idp.logoutRequestWriter(logoutRequest, endpoint.Binding, metadata)
 	if err != nil {
 		return err
 	}
@@ -688,10 +688,11 @@ var defaultLogoutRequestFormTemplate = template.Must(template.New("saml-logout-r
 	`</body>` +
 	`</html>`))
 
-// logoutRequestWriter signs logoutRequest for binding and returns a function
+// logoutRequestWriter signs logoutRequest, for the service provider that
+// metadata describes, for binding and returns a function
 // that sends it to the browser, which cannot fail.
-func (idp *IdentityProvider) logoutRequestWriter(logoutRequest *LogoutRequest, binding string) (func(http.ResponseWriter, *http.Request), error) {
-	signingContext, err := idp.signingContext()
+func (idp *IdentityProvider) logoutRequestWriter(logoutRequest *LogoutRequest, binding string, metadata *EntityDescriptor) (func(http.ResponseWriter, *http.Request), error) {
+	signingContext, err := idp.signingContext(metadata)
 	if err != nil {
 		return nil, err
 	}

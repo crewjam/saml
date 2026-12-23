@@ -180,13 +180,17 @@ type IdentityProvider struct {
 	ValidDuration           *time.Duration
 	ResponseFormTemplate    *template.Template
 
-	// ECDSASignatureDER, if true, encodes the XML signatures this identity provider makes
-	// with an ECDSA key as ASN.1 DER, not as XML Signature 1.1 §6.4.3
-	// requires. Set it only for a peer that runs a version of this module
-	// that does not verify the standard encoding: 0.6.4 and earlier. Either
-	// encoding is always accepted. It does not affect RSA keys, nor
-	// HTTP-Redirect and HTTP-POST-SimpleSign signatures, which are always DER.
-	ECDSASignatureDER bool
+	// ECDSASignatureEncoding is the encoding of the XML signatures this
+	// identity provider makes with an ECDSA key. The default,
+	// ASN.1 DER, does not conform to XML Signature 1.1 §6.4.3; set it to
+	// ECDSASignatureXMLDSig for that, if the peer verifies it.
+	ECDSASignatureEncoding ECDSASignatureEncoding
+
+	// ECDSASignatureEncodingFor, if set, returns the encoding for messages
+	// to the service provider whose metadata is sp. If it returns
+	// ECDSASignatureDefault, and for what is not for one service provider in
+	// particular, such as metadata, ECDSASignatureEncoding applies.
+	ECDSASignatureEncodingFor func(sp *EntityDescriptor) ECDSASignatureEncoding
 
 	// Clock, if non-nil, is the time source for everything this
 	// IdentityProvider does that depends on the current time: timestamps
@@ -862,7 +866,7 @@ func (idp *IdentityProvider) Handler() http.Handler {
 // generated if the metadata does not have one. The returned element must be
 // serialized as-is: re-indenting it changes the signed content.
 func (idp *IdentityProvider) SignedMetadata() (*etree.Element, error) {
-	signingContext, err := idp.signingContext()
+	signingContext, err := idp.signingContext(nil)
 	if err != nil {
 		return nil, err
 	}
@@ -2250,11 +2254,13 @@ func (req *IdpAuthnRequest) MakeResponse() error {
 
 // signingContext will create a signing context for the request.
 func (req *IdpAuthnRequest) signingContext() (*dsig.SigningContext, error) {
-	return req.IDP.signingContext()
+	return req.IDP.signingContext(req.ServiceProviderMetadata)
 }
 
-// signingContext returns a signing context for the IdP's key and certificate.
-func (idp *IdentityProvider) signingContext() (*dsig.SigningContext, error) {
+// signingContext returns a signing context for the IdP's key and certificate,
+// to sign a message for the service provider whose metadata is peer. If
+// there is no such service provider, as for metadata, peer is nil.
+func (idp *IdentityProvider) signingContext(peer *EntityDescriptor) (*dsig.SigningContext, error) {
 	// A typed-nil key (for example the *rsa.PrivateKey returned by a failed
 	// x509.ParsePKCS1PrivateKey call) is not == nil but panics when used to
 	// sign, so check for that explicitly and return an error instead.
@@ -2285,7 +2291,7 @@ func (idp *IdentityProvider) signingContext() (*dsig.SigningContext, error) {
 	var err error
 	// If signer is set, use it instead of the private key.
 	if useSigner {
-		signingContext, err = xmldsig.NewSigningContext(signer, certificates, idp.ECDSASignatureDER)
+		signingContext, err = xmldsig.NewSigningContext(signer, certificates, idp.ecdsaEncodingFor(peer))
 		if err != nil {
 			return nil, err
 		}

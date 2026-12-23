@@ -35,7 +35,7 @@ func (e *spcovEnv) soapLogoutIDP() *IdentityProvider {
 // SOAP binding.
 func (e *spcovEnv) idpSignedSOAPLogoutRequest(t *testing.T, req *LogoutRequest) []byte {
 	t.Helper()
-	signingContext, err := e.soapLogoutIDP().signingContext()
+	signingContext, err := e.soapLogoutIDP().signingContext(nil)
 	assert.NilError(t, err)
 	signed, err := signingContext.SignEnveloped(req.Element())
 	assert.NilError(t, err)
