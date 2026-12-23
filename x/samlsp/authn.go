@@ -246,7 +246,7 @@ type messageOptions struct {
 	scriptNonce string
 	sp          []ServiceProviderOption
 	modify      []func(any) error
-	idp         MetadataFunc
+	idp         *IdentityProviderOption
 }
 
 type messageOptionFunc func(*messageOptions)
@@ -318,7 +318,7 @@ func (c *Config) AuthnRequest(ctx context.Context, relayState string, opts ...Au
 	if err := checkAuthnContext(o.authnContext); err != nil {
 		return nil, err
 	}
-	ctx = IdentityProviderContext(ctx, o.idp)
+	ctx = optionContext(ctx, o.idp)
 	var idpEntityID string
 	msg, err := c.send(ctx, OutgoingMessage{
 		Service:    SingleSignOnService,
@@ -399,7 +399,7 @@ type responseOptions struct {
 	unsolicited  bool
 	authnContext *saml.RequestedAuthnContext
 	sp           []ServiceProviderOption
-	idp          MetadataFunc
+	idp          *IdentityProviderOption
 
 	// expectedIssuers are the entity IDs of WithExpectedIssuer.
 	expectedIssuers []string
@@ -580,7 +580,7 @@ func (c *Config) ParseResponse(ctx context.Context, r *http.Request, opts ...Res
 	if err != nil {
 		return nil, err
 	}
-	ctx = IdentityProviderContext(ctx, o.idp)
+	ctx = optionContext(ctx, o.idp)
 	sp, err := c.serviceProvider(ctx, o.sp)
 	if err != nil {
 		return nil, err

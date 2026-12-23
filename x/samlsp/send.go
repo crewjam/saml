@@ -102,7 +102,7 @@ func (c *Config) Send(ctx context.Context, msg OutgoingMessage, opts ...MessageO
 			opt.applyMessage(&o)
 		}
 	}
-	return c.send(IdentityProviderContext(ctx, o.idp), msg, o)
+	return c.send(optionContext(ctx, o.idp), msg, o)
 }
 
 func (c *Config) send(ctx context.Context, msg OutgoingMessage, o messageOptions) (*Message, error) {
@@ -239,7 +239,7 @@ func (c *Config) Prepare(ctx context.Context, opts ...MessageOption) (*saml.Serv
 			opt.applyMessage(&o)
 		}
 	}
-	sp, err := c.serviceProvider(IdentityProviderContext(ctx, o.idp), o.sp)
+	sp, err := c.serviceProvider(optionContext(ctx, o.idp), o.sp)
 	if err != nil {
 		return nil, nil, err
 	}
