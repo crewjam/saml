@@ -218,6 +218,14 @@
 // failed"), so it can be shown to the user. Log errors.Unwrap(err), which
 // says what was wrong.
 //
+// Every other error is for the log, not for the client. A method that
+// needs the IdP's metadata, such as AuthnRequest, returns an error that
+// says why the metadata could not be loaded: with RemoteMetadata it
+// carries the metadata URL and, for example, the address the host
+// resolved to, a TLS or HTTP error, or the time the document expired.
+// The rest describe the SP's configuration. Log them, and answer the
+// client with a fixed text.
+//
 // # Stability
 //
 // This package is under x/ and its API may change.

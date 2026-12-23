@@ -96,7 +96,9 @@
 //			err = tracker.Remember(w, msg, "")
 //		}
 //		if err != nil {
-//			http.Error(w, err.Error(), http.StatusInternalServerError)
+//			// Log the error; the client only gets a fixed text.
+//			log.Printf("cannot start login: %v", err)
+//			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 //			return
 //		}
 //		msg.Write(w)

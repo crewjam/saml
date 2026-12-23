@@ -228,7 +228,8 @@ func ExampleNew_perRequest() {
 		}
 		config, tracker, err := configFor(t)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			log.Printf("tenant %s: %v", t.name, err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		msg, err := config.AuthnRequest(r.Context(), rand.Text())
@@ -236,7 +237,8 @@ func ExampleNew_perRequest() {
 			err = tracker.Remember(w, msg, "")
 		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			log.Printf("cannot start login: %v", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		msg.Write(w)
@@ -250,7 +252,8 @@ func ExampleNew_perRequest() {
 		}
 		config, tracker, err := configFor(t)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			log.Printf("tenant %s: %v", t.name, err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		login, err := tracker.Find(w, r)
@@ -298,7 +301,8 @@ func ExampleWithIdentityProvider() {
 			err = tracker.Remember(w, msg, t.name)
 		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			log.Printf("cannot start login: %v", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		msg.Write(w)

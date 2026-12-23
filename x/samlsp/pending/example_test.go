@@ -33,11 +33,15 @@ func Example() {
 	http.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
 		msg, err := config.AuthnRequest(r.Context(), rand.Text())
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			// Log the error and send a fixed text: the error can name the
+			// IdP metadata URL and say why fetching it failed.
+			log.Printf("cannot start login: %v", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		if err := tracker.Remember(w, msg, r.URL.Query().Get("next")); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			log.Printf("cannot start login: %v", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		msg.Write(w)
