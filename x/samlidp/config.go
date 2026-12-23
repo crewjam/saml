@@ -746,7 +746,7 @@ func signingContext(idp *saml.IdentityProvider) (xmldsig.SigningContext, error) 
 	if err := idp.AlgorithmPolicy.CheckSigner(idp.Signer.Public(), generalSignatureMethod(idp)); err != nil {
 		return nil, fmt.Errorf("samlidp: cannot sign: %w", err)
 	}
-	return xmldsig.NewSigningContext(idp.Signer, certs, generalSignatureMethod(idp), idp.ECDSASignatureDER)
+	return xmldsig.NewSigningContext(idp.Signer, certs, generalSignatureMethod(idp), xmldsig.ECDSAEncoding(idp.ECDSASignatureEncoding))
 }
 
 // signMetadata returns md as an element that carries an enveloped

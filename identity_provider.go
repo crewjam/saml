@@ -195,13 +195,17 @@ type IdentityProvider struct {
 	// Metadata Profile for Algorithm Support). SHA-1 is not listed.
 	PublishAlgorithms bool
 
-	// ECDSASignatureDER, if true, encodes the XML signatures this identity provider makes
-	// with an ECDSA key as ASN.1 DER, not as XML Signature 1.1 §6.4.3
-	// requires. Set it only for a peer that runs a version of this module
-	// that does not verify the standard encoding: 0.6.4 and earlier. Either
-	// encoding is always accepted. It does not affect RSA keys, nor
-	// HTTP-Redirect and HTTP-POST-SimpleSign signatures, which are always DER.
-	ECDSASignatureDER bool
+	// ECDSASignatureEncoding is the encoding of the XML signatures this
+	// identity provider makes with an ECDSA key. The default,
+	// ASN.1 DER, does not conform to XML Signature 1.1 §6.4.3; set it to
+	// ECDSASignatureXMLDSig for that, if the peer verifies it.
+	ECDSASignatureEncoding ECDSASignatureEncoding
+
+	// ECDSASignatureEncodingFor, if set, returns the encoding for messages
+	// to the service provider whose metadata is sp. If it returns
+	// ECDSASignatureDefault, and for what is not for one service provider in
+	// particular, such as metadata, ECDSASignatureEncoding applies.
+	ECDSASignatureEncodingFor func(sp *EntityDescriptor) ECDSASignatureEncoding
 
 	// Clock, if non-nil, is the time source for everything this
 	// IdentityProvider does that depends on the current time: timestamps
@@ -2312,7 +2316,7 @@ func (idp *IdentityProvider) signingContext(peer *EntityDescriptor) (xmldsig.Sig
 	if signatureMethod == "" {
 		signatureMethod = idp.AlgorithmPolicy.DefaultSignatureMethod(signer.Public(), spAlgorithmSupport(peer)...)
 	}
-	signingContext, err := xmldsig.NewSigningContext(signer, certificates, signatureMethod, idp.ECDSASignatureDER)
+	signingContext, err := xmldsig.NewSigningContext(signer, certificates, signatureMethod, idp.ecdsaEncodingFor(peer))
 	if err != nil {
 		return nil, err
 	}

@@ -17,8 +17,6 @@ import (
 	dsig "github.com/russellhaering/goxmldsig"
 	"gotest.tools/v3/assert"
 	is "gotest.tools/v3/assert/cmp"
-
-	"github.com/crewjam/saml/internal/xmldsig"
 )
 
 // opaqueSigner hides the concrete key type behind the crypto.Signer
@@ -81,7 +79,6 @@ func TestGetSigningContextWithOpaqueSigner(t *testing.T) {
 			vc := dsig.NewDefaultValidationContext(&dsig.MemoryX509CertificateStore{
 				Roots: []*x509.Certificate{cert},
 			})
-			xmldsig.NormalizeSignature(signed) // goxmldsig verifies only DER
 			_, err = vc.Validate(signed)
 			assert.NilError(t, err)
 		})

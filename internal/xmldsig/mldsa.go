@@ -184,18 +184,17 @@ func canonicalSignedInfo(ctx etreeutils.NSContext, sigEl *etree.Element) ([]byte
 }
 
 // Validate is ctx.Validate, except that it also verifies ML-DSA signatures,
-// and ECDSA signatures in either encoding (see NormalizeSignature). el must
+// and ECDSA signatures in either encoding (see validateECDSA). el must
 // declare all the namespaces it uses (see etreeutils.NSDetatch) and is not
 // modified.
 //
 // Callers must refuse ML-DSA before they call it if it is not enabled.
 func Validate(ctx *dsig.ValidationContext, el *etree.Element) (*etree.Element, error) {
+	if mldsaSignature(el) == nil {
+		return validateECDSA(el, ctx.Validate)
+	}
 	el = el.Copy()
 	sigEl := mldsaSignature(el)
-	if sigEl == nil {
-		NormalizeSignature(el)
-		return ctx.Validate(el)
-	}
 	cert, err := trustedCertificate(ctx, sigEl)
 	if err != nil {
 		return nil, err

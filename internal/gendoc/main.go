@@ -190,7 +190,7 @@ func (c *converter) flushTable() {
 		if tableSep.MatchString(row) {
 			continue
 		}
-		cells := strings.Split(strings.Trim(row, "|"), "|")
+		cells := splitRow(row)
 		for i := range cells {
 			cells[i] = c.inline(strings.TrimSpace(cells[i]))
 		}
@@ -205,6 +205,18 @@ func (c *converter) flushTable() {
 		c.out = append(c.out, item, "")
 	}
 	c.table = nil
+}
+
+// splitRow returns the cells of row, a row of a Markdown table. As in GitHub
+// Flavored Markdown, `\|` is a "|" in a cell, also in a code span.
+func splitRow(row string) []string {
+	const escaped = "\x00"
+	row = strings.ReplaceAll(row, `\|`, escaped)
+	cells := strings.Split(strings.Trim(row, "|"), "|")
+	for i := range cells {
+		cells[i] = strings.ReplaceAll(cells[i], escaped, "|")
+	}
+	return cells
 }
 
 // inline converts the inline Markdown of a line of prose: links, emphasis
