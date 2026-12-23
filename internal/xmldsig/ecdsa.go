@@ -12,13 +12,14 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"strings"
 
 	"github.com/beevik/etree"
 	dsig "github.com/russellhaering/goxmldsig"
 )
 
 // An ECDSA signature is a pair of integers, r and s. Go encodes it as an
-// ASN.1 DER SEQUENCE, and so does goxmldsig. XML Signature 1.1 §6.4.3 asks
+// ASN.1 DER SEQUENCE, and so does goxmldsig (as of 1.6.1). XML Signature 1.1 §6.4.3 asks
 // for the concatenation of r and s, each padded to the size of the order of
 // the curve. The functions here convert between the two.
 
@@ -109,11 +110,23 @@ func (s rawECDSASigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOp
 	return ecdsaToRaw(der, s.pub)
 }
 
+// ECDSAEncoding is a saml.ECDSASignatureEncoding, and has the same values.
+type ECDSAEncoding int
+
+// The encodings of ECDSA signatures.
+const (
+	ECDSADefault ECDSAEncoding = iota // DER
+	ECDSADER
+	ECDSARaw // r||s
+)
+
 // NewSigningContext is dsig.NewSigningContext, except that the signatures
-// the context makes with an ECDSA key are encoded as r||s, as XML Signature
-// requires, unless ecdsaDER is set.
-func NewSigningContext(signer crypto.Signer, certs [][]byte, ecdsaDER bool) (*dsig.SigningContext, error) {
-	if !ecdsaDER && signer != nil {
+// the context makes with an ECDSA key are encoded as encoding says.
+func NewSigningContext(signer crypto.Signer, certs [][]byte, encoding ECDSAEncoding) (*dsig.SigningContext, error) {
+	if encoding < ECDSADefault || encoding > ECDSARaw {
+		return nil, fmt.Errorf("invalid ECDSA signature encoding %d", encoding)
+	}
+	if encoding == ECDSARaw && signer != nil {
 		if pub, ok := signer.Public().(*ecdsa.PublicKey); ok {
 			signer = rawECDSASigner{signer, pub}
 		}
@@ -138,24 +151,68 @@ func SignDetached(ctx *dsig.SigningContext, content string) ([]byte, error) {
 	return sig, nil
 }
 
-// NormalizeSignature changes the SignatureValue of the ds:Signature
-// children of el that use ECDSA to DER, the only encoding that goxmldsig
-// verifies. A Signature deeper in el is left alone: el's own signature
-// covers it, so changing it would break that.
+// Validate is ctx.Validate, except that it verifies ECDSA signatures in
+// either encoding. el is not modified.
 //
-// Call it on a copy of what was received. A SignatureValue is not covered
-// by its own signature, so this cannot make an invalid signature valid.
-func NormalizeSignature(el *etree.Element) {
+// goxmldsig 1.6.1 verifies only DER. A later version may verify only r||s,
+// and an application can use it without a change to this module, so el is
+// validated with DER and, if that fails, with r||s. A SignatureValue is not
+// covered by its own signature, and what it holds is still the same r and
+// s, so this accepts nothing that the signer did not sign.
+func Validate(ctx *dsig.ValidationContext, el *etree.Element) (*etree.Element, error) {
+	return validateECDSA(el, ctx.Validate)
+}
+
+// validateECDSA is Validate, where validate is ctx.Validate.
+func validateECDSA(el *etree.Element, validate func(*etree.Element) (*etree.Element, error)) (*etree.Element, error) {
+	der, isECDSA := reencodeSignature(el, ECDSAToDER)
+	signed, err := validate(der)
+	if err == nil || !isECDSA {
+		return signed, err
+	}
+	raw, _ := reencodeSignature(el, ecdsaDERToPaddedRaw)
+	if signed, rawErr := validate(raw); rawErr == nil {
+		return signed, nil
+	}
+	return nil, err
+}
+
+// ecdsaDERToPaddedRaw returns sig, an ECDSA signature encoded either as DER
+// or as r||s, as r||s. The curve is not known here, so r and s are padded
+// to the size of the smallest supported curve that they fit. It returns
+// anything else unchanged.
+func ecdsaDERToPaddedRaw(sig []byte) []byte {
+	v, ok := parseDER(sig)
+	if !ok {
+		return sig
+	}
+	for _, size := range []int{32, 48, 66} {
+		if v.R.BitLen() <= 8*size && v.S.BitLen() <= 8*size {
+			return append(v.R.FillBytes(make([]byte, size)), v.S.FillBytes(make([]byte, size))...)
+		}
+	}
+	return sig
+}
+
+// reencodeSignature returns a copy of el in which the SignatureValue of the
+// ds:Signature children that use ECDSA is changed with encode, and whether
+// there are any. A Signature deeper in el is left alone: el's own signature
+// covers it, so changing it would break that.
+func reencodeSignature(el *etree.Element, encode func([]byte) []byte) (*etree.Element, bool) {
+	el = el.Copy()
+	found := false
 	for _, sigEl := range el.SelectElements("Signature") {
 		method := sigEl.FindElement("./SignedInfo/SignatureMethod")
 		value := sigEl.SelectElement("SignatureValue")
 		if method == nil || value == nil || !isECDSAMethod(method.SelectAttrValue("Algorithm", "")) {
 			continue
 		}
-		sig, err := base64.StdEncoding.DecodeString(value.Text())
+		sig, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(value.Text()), ""))
 		if err != nil {
 			continue // goxmldsig reports it.
 		}
-		value.SetText(base64.StdEncoding.EncodeToString(ECDSAToDER(sig)))
+		found = true
+		value.SetText(base64.StdEncoding.EncodeToString(encode(sig)))
 	}
+	return el, found
 }
