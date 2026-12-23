@@ -190,3 +190,36 @@ func TestDeleteSessionDeletesParticipants(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Check(t, is.Len(participants, 0))
 }
+
+// What a service provider the user has never used is answered, cookies
+// included, is the same whether or not the user is logged in elsewhere.
+// Otherwise it could ask the IdP who is logged in.
+func TestSLODoesNotTellNonParticipantWhoIsLoggedIn(t *testing.T) {
+	pt := newPropagationServerTest(t)
+	session, cookie := pt.login(t, "alice", "alice@example.com")
+	pt.cookies[cookie.Name] = cookie
+	pt.sso(t, &pt.SP)
+
+	// sp2 sends the request from its own server, with a session cookie it
+	// made up, which names no session.
+	probe := func(nameID string) (saml.Status, []*http.Cookie) {
+		logoutRequest, err := pt.sp2.MakeLogoutRequest(pt.Server.IDP.LogoutURL.String(), nameID)
+		assert.NilError(t, err)
+		u, err := pt.sp2.RedirectLogoutRequestURL(logoutRequest, "")
+		assert.NilError(t, err)
+		r := httptest.NewRequest(http.MethodGet, u.String(), nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "gone"}) //nolint:gosec // G124: a request cookie carries no attributes
+		w := httptest.NewRecorder()
+		pt.Server.ServeHTTP(w, r)
+		// ParseLogoutResponse also returns an error for a status other than
+		// Success, together with the response.
+		resp, err := pt.sp2.ParseLogoutResponse(next(t, w), []string{logoutRequest.ID})
+		assert.Assert(t, resp != nil, "%v", err)
+		return resp.Status, w.Result().Cookies()
+	}
+	loggedIn, loggedInCookies := probe(session.NameID)
+	noSession, noSessionCookies := probe("bob@example.com")
+	assert.Check(t, is.DeepEqual(noSession, loggedIn))
+	assert.Check(t, is.DeepEqual(noSessionCookies, loggedInCookies))
+	assert.Check(t, pt.sessionExists(t, session.ID))
+}

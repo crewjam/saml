@@ -35,6 +35,7 @@ func TestParseMetadata(t *testing.T) {
 		{"aggregate, not chosen", agg, nil, ""},
 		{"SP metadata", []byte(`<EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://sp.example.com/saml/metadata"><SPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"/></EntityDescriptor>`), nil, ""},
 		{"not XML", []byte("not metadata"), nil, ""},
+		{"no entityID", []byte(`<EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata"><IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"><SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://idp.example.com/sso"/></IDPSSODescriptor></EntityDescriptor>`), nil, ""},
 		{"attribute authority only", []byte(`<EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://aa.example.com/metadata"><AttributeAuthorityDescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"><AttributeService Binding="urn:oasis:names:tc:SAML:2.0:bindings:SOAP" Location="https://aa.example.com/aa"/></AttributeAuthorityDescriptor></EntityDescriptor>`), nil, "https://aa.example.com/metadata"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

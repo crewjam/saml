@@ -22,9 +22,11 @@ var ErrSessionNameIDUnknown = errors.New("saml: the session does not record the 
 //
 // The user is named by the NameID the session was made from, with the
 // Format and qualifiers the IdP issued it with, which the session must
-// record (see SessionWithSAMLNameID). The session is the one RequireAccount
-// put in the request's context or, if there is none, the one Session
-// returns for the request.
+// record (see SessionWithSAMLNameID). The session is the one Session returns
+// for the request, as in HandleStartLogout. It is not the one in the
+// request's context: that one belongs to whichever Middleware's
+// RequireAccount ran last, possibly a Middleware for another IdP, and a
+// NameID names a user only to the IdP that issued it.
 //
 // It returns an error matching ErrNoSession if the request has no session,
 // and one matching ErrSessionNameIDUnknown if the session does not record
@@ -42,21 +44,18 @@ func (m *Middleware) QueryAttributes(r *http.Request, attributes ...saml.Attribu
 	return m.ServiceProvider.QueryAttributes(r.Context(), nameID, attributes...)
 }
 
-// sessionSAMLNameID returns the full NameID of the request's session.
+// sessionSAMLNameID returns the full NameID of the session that m itself has
+// for the request.
 func (m *Middleware) sessionSAMLNameID(r *http.Request) (saml.NameID, error) {
-	session := SessionFromContext(r.Context())
+	if m.Session == nil {
+		return saml.NameID{}, ErrNoSession
+	}
+	session, err := m.Session.GetSession(r)
+	if err != nil {
+		return saml.NameID{}, err
+	}
 	if session == nil {
-		if m.Session == nil {
-			return saml.NameID{}, ErrNoSession
-		}
-		var err error
-		session, err = m.Session.GetSession(r)
-		if err != nil {
-			return saml.NameID{}, err
-		}
-		if session == nil {
-			return saml.NameID{}, ErrNoSession
-		}
+		return saml.NameID{}, ErrNoSession
 	}
 	sessionWithNameID, ok := session.(SessionWithSAMLNameID)
 	if !ok {

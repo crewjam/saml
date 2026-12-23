@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"reflect"
 	"sort"
 
 	"github.com/crewjam/saml"
@@ -121,14 +123,114 @@ func deleteSignatures(v interface{}) bool {
 // service provider ID, which is typically the service provider's
 // metadata URL. If an appropriate service provider cannot be found then
 // the returned error must be os.ErrNotExist.
+//
+// Several servers may use one Store, so a stored service is checked against
+// the Store each time it is looked up. If another server has deleted or
+// replaced it since this server registered it, it is deleted or replaced
+// here as well before the lookup is answered, and if the Store cannot be
+// read the lookup fails. (A service that another server has added is not
+// known here until this server is restarted.)
 func (s *Server) GetServiceProvider(_ *http.Request, serviceProviderID string) (*saml.EntityDescriptor, error) {
-	s.idpConfigMu.RLock()
-	defer s.idpConfigMu.RUnlock()
-	rv, ok := s.serviceProviders[serviceProviderID]
-	if !ok {
-		return nil, os.ErrNotExist
+	for {
+		s.idpConfigMu.RLock()
+		rv, ok := s.serviceProviders[serviceProviderID]
+		id, service := s.serviceWithMetadata(rv)
+		s.idpConfigMu.RUnlock()
+		if !ok {
+			return nil, os.ErrNotExist
+		}
+		if service == nil {
+			// This entry did not come from the Store.
+			return rv, nil
+		}
+		current, err := s.isStoredService(id, service)
+		if err != nil {
+			return nil, err
+		}
+		if current {
+			return rv, nil
+		}
+		if err := s.reloadService(id, service); err != nil {
+			return nil, err
+		}
+		// Start over: by now the entity ID may be that of another stored
+		// service, or of none at all.
 	}
-	return rv, nil
+}
+
+// serviceWithMetadata returns the store ID of the registered service whose
+// Metadata field metadata points to, and that service, or nil if no
+// registered service owns it. The caller must hold idpConfigMu.
+func (s *Server) serviceWithMetadata(metadata *saml.EntityDescriptor) (string, *Service) {
+	for id, service := range s.services {
+		if &service.Metadata == metadata {
+			return id, service
+		}
+	}
+	return "", nil
+}
+
+// isStoredService reports whether service is still what the Store holds as
+// the service id. Only the RawMetadata is read and compared, to avoid
+// parsing the metadata on every lookup. A service that an earlier version
+// stored has no RawMetadata, so its Metadata is compared instead.
+func (s *Server) isStoredService(id string, service *Service) (bool, error) {
+	key := fmt.Sprintf("/services/%s", id)
+	var current bool
+	var err error
+	if len(service.RawMetadata) > 0 {
+		var stored struct{ RawMetadata []byte }
+		err = s.Store.Get(key, &stored)
+		current = bytes.Equal(stored.RawMetadata, service.RawMetadata)
+	} else {
+		stored := Service{}
+		err = s.Store.Get(key, &stored)
+		current = len(stored.RawMetadata) == 0 && reflect.DeepEqual(stored.Metadata, service.Metadata)
+	}
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return current, nil
+}
+
+// reloadService brings the service id in line with the Store: it registers
+// what the Store holds now, or unregisters the service if the Store has
+// none, just as HandlePutService or HandleDeleteService would have had the
+// change been requested from this server. If the service registered as id
+// is no longer stale, it was changed here after the caller looked, and
+// nothing is done.
+func (s *Server) reloadService(id string, stale *Service) error {
+	s.servicesMu.Lock()
+	defer s.servicesMu.Unlock()
+
+	s.idpConfigMu.RLock()
+	registered := s.services[id]
+	s.idpConfigMu.RUnlock()
+	if registered != stale {
+		return nil
+	}
+
+	service := Service{}
+	err := s.Store.Get(fmt.Sprintf("/services/%s", id), &service)
+	deleted := errors.Is(err, ErrNotFound)
+	if err != nil && !deleted {
+		return err
+	}
+
+	s.idpConfigMu.Lock()
+	defer s.idpConfigMu.Unlock()
+	if deleted {
+		delete(s.services, id)
+	} else {
+		s.setService(id, &service)
+	}
+	if deleted || stale.Metadata.EntityID != service.Metadata.EntityID {
+		s.refreshServiceProvider(stale.Metadata.EntityID)
+	}
+	return nil
 }
 
 // HandleListServices handles the `GET /services/` request and responds with a JSON formatted list
@@ -236,7 +338,7 @@ func (s *Server) HandlePutService(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.idpConfigMu.Lock()
-	s.setService(id, &service.Metadata)
+	s.setService(id, &service)
 	if hadPrevious && previousEntityID != service.Metadata.EntityID {
 		s.refreshServiceProvider(previousEntityID)
 	}
@@ -268,8 +370,8 @@ func (s *Server) HandleDeleteService(w http.ResponseWriter, r *http.Request) {
 
 	s.idpConfigMu.Lock()
 	entityIDs := []string{service.Metadata.EntityID}
-	if registered, ok := s.services[id]; ok && registered.EntityID != service.Metadata.EntityID {
-		entityIDs = append(entityIDs, registered.EntityID)
+	if registered, ok := s.services[id]; ok && registered.Metadata.EntityID != service.Metadata.EntityID {
+		entityIDs = append(entityIDs, registered.Metadata.EntityID)
 	}
 	delete(s.services, id)
 	for _, entityID := range entityIDs {
@@ -287,7 +389,7 @@ func (s *Server) storedServiceEntityID(id string) (string, bool) {
 	registered, ok := s.services[id]
 	s.idpConfigMu.RUnlock()
 	if ok {
-		return registered.EntityID, true
+		return registered.Metadata.EntityID, true
 	}
 	service := Service{}
 	if err := s.Store.Get(fmt.Sprintf("/services/%s", id), &service); err != nil {
@@ -303,25 +405,25 @@ func (s *Server) serviceWithEntityID(entityID, id string) (string, bool) {
 	s.idpConfigMu.RLock()
 	defer s.idpConfigMu.RUnlock()
 	other, found := "", false
-	for otherID, metadata := range s.services {
-		if otherID != id && metadata.EntityID == entityID && (!found || otherID < other) {
+	for otherID, registered := range s.services {
+		if otherID != id && registered.Metadata.EntityID == entityID && (!found || otherID < other) {
 			other, found = otherID, true
 		}
 	}
 	return other, found
 }
 
-// setService registers metadata as the service stored as id. The caller
+// setService registers service as the service stored as id. The caller
 // must hold idpConfigMu for writing.
-func (s *Server) setService(id string, metadata *saml.EntityDescriptor) {
+func (s *Server) setService(id string, service *Service) {
 	if s.services == nil {
-		s.services = map[string]*saml.EntityDescriptor{}
+		s.services = map[string]*Service{}
 	}
 	if s.serviceProviders == nil {
 		s.serviceProviders = map[string]*saml.EntityDescriptor{}
 	}
-	s.services[id] = metadata
-	s.serviceProviders[metadata.EntityID] = metadata
+	s.services[id] = service
+	s.serviceProviders[service.Metadata.EntityID] = &service.Metadata
 }
 
 // refreshServiceProvider makes serviceProviders accept entityID with the
@@ -329,8 +431,8 @@ func (s *Server) setService(id string, metadata *saml.EntityDescriptor) {
 // it if none has. The caller must hold idpConfigMu for writing.
 func (s *Server) refreshServiceProvider(entityID string) {
 	ids := make([]string, 0, len(s.services))
-	for id, metadata := range s.services {
-		if metadata.EntityID == entityID {
+	for id, service := range s.services {
+		if service.Metadata.EntityID == entityID {
 			ids = append(ids, id)
 		}
 	}
@@ -340,7 +442,7 @@ func (s *Server) refreshServiceProvider(entityID string) {
 	}
 	// Pick one deterministically when several services share the entity ID.
 	sort.Strings(ids)
-	s.serviceProviders[entityID] = s.services[ids[0]]
+	s.serviceProviders[entityID] = &s.services[ids[0]].Metadata
 }
 
 // initializeServices reads all the stored services and initializes the underlying
@@ -357,7 +459,7 @@ func (s *Server) initializeServices() error {
 		}
 
 		s.idpConfigMu.Lock()
-		s.setService(serviceName, &service.Metadata)
+		s.setService(serviceName, &service)
 		s.idpConfigMu.Unlock()
 	}
 	return nil

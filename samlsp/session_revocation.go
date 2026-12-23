@@ -47,8 +47,8 @@ var ErrSessionRevoked = errors.New("saml: the session has been revoked")
 
 // RevocableSession is a session that a CookieSessionProvider can check
 // against its Revocations: it knows the NameID of its user and when it was
-// issued. If it also implements SessionWithAttributes, the values of its
-// "SessionIndex" attribute are its SessionIndexes. JWTSessionClaims
+// issued. If it also implements SessionWithAttributes, the non-empty values of
+// its "SessionIndex" attribute are its SessionIndexes. JWTSessionClaims
 // implements it; a custom SessionCodec must make sessions that implement it,
 // and declare so by implementing RevocableSessionCodec, for back-channel
 // single logout to end them.
@@ -206,6 +206,27 @@ func (c CookieSessionProvider) sessionLifetime() time.Duration {
 	return lifetime
 }
 
+// sessionIndexesOf returns the SessionIndexes that session holds, which are
+// the non-empty values of its "SessionIndex" attribute when it implements
+// SessionWithAttributes. An empty value is not a SessionIndex, so a session
+// with nothing else has none. Such values exist because JWTSessionCodec used
+// to record one for an AuthnStatement that had no SessionIndex; read as a
+// SessionIndex, it would name every session of the user that has none (see
+// TerminateSessions).
+func sessionIndexesOf(session Session) []string {
+	withAttributes, ok := session.(SessionWithAttributes)
+	if !ok {
+		return nil
+	}
+	var sessionIndexes []string
+	for _, sessionIndex := range withAttributes.GetAttributes()[claimNameSessionIndex] {
+		if sessionIndex != "" {
+			sessionIndexes = append(sessionIndexes, sessionIndex)
+		}
+	}
+	return sessionIndexes
+}
+
 // checkRevoked returns an error if session is revoked in Revocations, or if
 // that cannot be checked. Sessions that do not implement RevocableSession
 // cannot be revoked.
@@ -221,11 +242,7 @@ func (c CookieSessionProvider) checkRevoked(ctx context.Context, session Session
 	if nameID == "" {
 		return nil
 	}
-	var sessionIndexes []string
-	if withAttributes, ok := session.(SessionWithAttributes); ok {
-		sessionIndexes = withAttributes.GetAttributes()[claimNameSessionIndex]
-	}
-
+	sessionIndexes := sessionIndexesOf(session)
 	if len(sessionIndexes) == 0 {
 		// See TerminateSessions.
 		sessionIndexes = []string{""}

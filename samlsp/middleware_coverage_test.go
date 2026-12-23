@@ -232,7 +232,8 @@ func TestCovCreateSessionFromAssertion(t *testing.T) {
 			stopErr:              errors.New("cov: stop failed"),
 		}
 		rec := httptest.NewRecorder()
-		test.Middleware.CreateSessionFromAssertion(rec, req, &saml.Assertion{}, "/default")
+		// only an assertion that answers the tracked request stops its tracking
+		test.Middleware.CreateSessionFromAssertion(rec, req, bearerAssertion("id-1"), "/default")
 		assert.Check(t, is.Equal(http.StatusTeapot, rec.Code))
 		assert.Check(t, is.Error(got, "cov: stop failed"))
 	})

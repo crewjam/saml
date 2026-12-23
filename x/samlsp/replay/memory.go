@@ -27,8 +27,10 @@ import (
 // to this provider, answering one of its requests where it should, and
 // fresh. The expiry recorded is at most the issue delay
 // (saml.MaxIssueDelay, unless the provider sets its own) after the
-// message's IssueInstant. So the record holds only messages the peers
-// really issued in the last few minutes, and grows with the rate of logins
+// message's IssueInstant; the exception is an artifact the SP resolved,
+// which carries no time and is kept for ten minutes. So the record holds only
+// messages the peers really issued in the last few minutes, and artifacts
+// they really resolved in the last ten minutes, and grows with the rate of logins
 // and logouts, not with anything an attacker can send.
 //
 // Each ID is removed once it has expired, by a timer set for the earliest

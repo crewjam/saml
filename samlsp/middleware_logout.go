@@ -11,6 +11,9 @@ import (
 
 // SessionWithNameID is a session that knows the SAML NameID of the user it
 // belongs to. HandleStartLogout needs it to tell the IDP whose session to end.
+// ServeSLO needs it to tell whether a LogoutRequest names the browser's
+// session; for a session without it, the Middleware keeps a cookie of its own
+// for that, set at login and sent only to the SLO endpoint.
 type SessionWithNameID interface {
 	Session
 	GetNameID() string
@@ -39,7 +42,9 @@ var errSLOUnexpectedMessage = errors.New("saml: single logout endpoint received 
 
 // HandleStartLogout starts SP initiated single logout. It deletes the local
 // session and sends the browser to the IDP with a LogoutRequest for the
-// session's NameID (and its SessionIndexes, if known), using LogoutBinding if it
+// session's NameID (with the Format and SPNameQualifier the IDP gave it, if
+// the session is a SessionWithSAMLNameID that knows them, and with its
+// SessionIndexes, if known), using LogoutBinding if it
 // is set and the IDP supports it, otherwise the HTTP-Redirect binding if the
 // IDP supports it and the HTTP-POST binding otherwise. The
 // request is tracked with LogoutRequestTracker, and its index is the
@@ -62,6 +67,10 @@ var errSLOUnexpectedMessage = errors.New("saml: single logout endpoint received 
 // If the request has no session, or the IDP metadata lists no
 // SingleLogoutService, only the local session is ended and the browser is
 // redirected to "/".
+//
+// If ServiceProvider.RequireLogoutSessionIndex is set and the session has no
+// SessionIndex, the local session is ended, no LogoutRequest is sent, and the
+// error is passed to OnError.
 //
 // If RequirePOSTToStartLogout is set, any method but POST is refused with
 // 405 Method Not Allowed.
@@ -92,13 +101,11 @@ func (m *Middleware) HandleStartLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	nameID := sessionWithNameID.GetNameID()
 	var opts []saml.LogoutRequestOption
-	var sessionIndexes []string
-	if sa, ok := session.(SessionWithAttributes); ok {
-		// The session keeps the SessionIndex of every AuthnStatement of the
-		// assertion; the request lists them all (saml-core-2.0-os §3.7.1).
-		if sessionIndexes = sa.GetAttributes()[claimNameSessionIndex]; len(sessionIndexes) > 0 {
-			opts = append(opts, saml.WithSessionIndexes(sessionIndexes...))
-		}
+	// The session keeps the SessionIndex of every AuthnStatement of the
+	// assertion; the request lists them all (saml-core-2.0-os §3.7.1).
+	sessionIndexes := sessionIndexesOf(session)
+	if len(sessionIndexes) > 0 {
+		opts = append(opts, saml.WithSessionIndexes(sessionIndexes...))
 	}
 	m.revokeLoggedOutSession(r, nameID, sessionIndexes)
 
@@ -106,7 +113,25 @@ func (m *Middleware) HandleStartLogout(w http.ResponseWriter, r *http.Request) {
 		m.startSOAPLogout(w, r, soapNameID, opts)
 		return
 	}
+	if withSAMLNameID, ok := session.(SessionWithSAMLNameID); ok {
+		if samlNameID, ok := withSAMLNameID.GetSAMLNameID(); ok {
+			opts = append(opts, m.withSAMLNameID(samlNameID))
+		}
+	}
 	m.startFrontChannelLogout(w, r, nameID, opts, true)
+}
+
+// withSAMLNameID returns the option that makes a front-channel LogoutRequest
+// name the user with nameID, the full NameID the IDP issued, as saml-profiles
+// §4.4.4.1 requires, but for its NameQualifier: that is always the entity ID
+// of the IDP. The request goes where the IDP's metadata says, which may be
+// another IDP that trusts this service provider, and one IDP must not name
+// the users of another (see MakeSOAPLogoutRequest).
+func (m *Middleware) withSAMLNameID(nameID saml.NameID) saml.LogoutRequestOption {
+	if m.ServiceProvider.IDPMetadata != nil {
+		nameID.NameQualifier = m.ServiceProvider.IDPMetadata.EntityID
+	}
+	return saml.WithNameID(nameID)
 }
 
 // revokeLoggedOutSession ends, on the server, the session the user is
@@ -166,6 +191,13 @@ func (m *Middleware) startFrontChannelLogout(w http.ResponseWriter, r *http.Requ
 	logoutRequest, err := m.ServiceProvider.MakeLogoutRequest(
 		m.ServiceProvider.GetSLOBindingLocation(binding), nameID, opts...)
 	if err != nil {
+		// Without a SessionIndex to send, trying again cannot help: end the
+		// local session, or the user could not log out at all.
+		if deleteSession && errors.Is(err, saml.ErrMissingElement) {
+			if deleteErr := m.Session.DeleteSession(w, r); deleteErr != nil {
+				err = errors.Join(err, deleteErr)
+			}
+		}
 		m.OnError(w, r, err)
 		return
 	}
@@ -259,6 +291,16 @@ func (m *Middleware) sloBinding() string {
 // status PartialLogout (saml-core-2.0-os §3.7.3.2): the browser's session
 // has ended, but other copies of it may still be accepted.
 //
+// All of that assumes that the browser sent a session the request names. A
+// browser can hold one without sending it: a SameSite=Lax cookie, which is
+// what a cookie without a SameSite attribute is treated as, is left out of
+// a POST from the IDP's site and of a request in a frame. The session
+// provider is then the only one that can end the sessions, and if it
+// cannot, or fails to, none has ended: the error is passed to OnError,
+// whose response is discarded, and the IDP is answered with Responder, as
+// for the SOAP binding (saml-core-2.0-os §3.7.3.1 has a session participant
+// invalidate the sessions the request names).
+//
 // A POST with Content-Type text/xml is a LogoutRequest sent with the SOAP
 // binding (back-channel single logout, saml-profiles §4.4): the IDP sends it
 // itself, without the browser. It must be signed by the IDP (see
@@ -341,14 +383,36 @@ func (m *Middleware) serveSLOResponse(w http.ResponseWriter, r *http.Request) {
 // delivering browser holds would let them log anyone out, so a session that
 // names another principal is kept.
 //
+// A session that does not implement SessionWithNameID is compared by the
+// cookie that CreateSessionFromAssertion set beside it (see
+// logoutSubjectCookiePrefix).
+//
 // A browser without a valid session has nothing to lose, so it is told to
-// delete its cookie anyway, as is one whose session does not implement
-// SessionWithNameID, which cannot be compared.
-func (m *Middleware) browserSessionNamedBy(r *http.Request, req *saml.LogoutRequest) bool {
+// delete its cookie anyway. So is one whose session cannot be compared
+// because that cookie is missing too, as for a session made by an earlier
+// version or not from an assertion: a user whom the IdP logs out must not
+// stay logged in.
+//
+// sent reports whether the request came with a valid session at all. A
+// browser that sent none may hold one nevertheless: a SameSite=Lax cookie
+// is left out of a POST made from another site, and of a request in a
+// frame.
+func (m *Middleware) browserSessionNamedBy(r *http.Request, req *saml.LogoutRequest) (named, sent bool) {
 	session, err := m.Session.GetSession(r)
 	if err != nil {
-		return errors.Is(err, ErrNoSession)
+		return errors.Is(err, ErrNoSession), false
 	}
+	if _, ok := session.(SessionWithNameID); !ok {
+		if named, known := m.logoutSubjectNamedBy(r, req); known {
+			return named, true
+		}
+	}
+	return sessionNamedBy(session, req), true
+}
+
+// sessionNamedBy reports whether session is one that req names, by the
+// rules given for browserSessionNamedBy.
+func sessionNamedBy(session Session, req *saml.LogoutRequest) bool {
 	withNameID, ok := session.(SessionWithNameID)
 	if !ok {
 		return true
@@ -360,11 +424,7 @@ func (m *Middleware) browserSessionNamedBy(r *http.Request, req *saml.LogoutRequ
 	if len(requested) == 0 {
 		return true
 	}
-	withAttributes, ok := session.(SessionWithAttributes)
-	if !ok {
-		return true
-	}
-	held := withAttributes.GetAttributes()[claimNameSessionIndex]
+	held := sessionIndexesOf(session)
 	if len(held) == 0 {
 		return true
 	}
@@ -384,13 +444,15 @@ func (m *Middleware) serveSLORequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Decide before TerminateSessions, which would revoke the session.
-	if m.browserSessionNamedBy(r, logoutRequest) {
+	named, sent := m.browserSessionNamedBy(r, logoutRequest)
+	if named {
 		if err := m.Session.DeleteSession(w, r); err != nil {
 			m.OnError(w, r, err)
 			return
 		}
+		m.clearLogoutSubject(w, r)
 	}
-	status := m.terminateFrontChannelSessions(r, logoutRequest)
+	status := m.terminateFrontChannelSessions(r, logoutRequest, named && sent)
 
 	// The RelayState of the request must be returned unchanged with the
 	// response (saml-bindings-2.0-os sections 3.4.3 and 3.5.3).

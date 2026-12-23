@@ -74,24 +74,32 @@ func (d *discardResponseWriter) WriteHeader(int)             {}
 // LogoutRequest the IDP sent through the browser, names with Session, if it
 // implements SessionTerminator, so that copies of them held elsewhere are
 // refused as after a back-channel LogoutRequest, and returns the status to
-// answer the IDP with. The browser's own session has already been deleted,
-// so the top-level status is always Success. If the provider cannot end
-// sessions on the server at all, nothing more was promised and that is all.
-// Any other failure is passed to OnError, whose response is discarded, and
-// the status carries the second-level status PartialLogout
-// (saml-core-2.0-os §3.7.3.2), as other copies of the sessions may still be
-// accepted.
-func (m *Middleware) terminateFrontChannelSessions(r *http.Request, logoutRequest *saml.LogoutRequest) saml.Status {
+// answer the IDP with.
+//
+// browserSessionEnded is true if the browser sent a session that the
+// request names and that session has already been deleted. The top-level
+// status is then Success. A provider that cannot end sessions on the server
+// at all never promised more, so the status stays a plain Success. Any
+// other failure is passed to OnError, whose response is discarded, and the
+// status carries the second-level status PartialLogout (saml-core-2.0-os
+// §3.7.3.2), as other copies of the sessions may still be accepted.
+//
+// If browserSessionEnded is false the browser may hold such a session
+// without having sent it (see browserSessionNamedBy), and only the provider
+// can end it. When the provider cannot, or fails to, no session has ended
+// at all: the failure is passed to OnError and the status is Responder, as
+// for a LogoutRequest sent with the SOAP binding.
+func (m *Middleware) terminateFrontChannelSessions(r *http.Request, logoutRequest *saml.LogoutRequest, browserSessionEnded bool) saml.Status {
 	status := saml.Status{StatusCode: saml.StatusCode{Value: saml.StatusSuccess}}
-	terminator, ok := m.Session.(SessionTerminator)
-	if !ok {
-		return status
-	}
-	err := terminator.TerminateSessions(r.Context(), logoutRequest)
-	if err == nil || errors.Is(err, ErrSessionTerminationUnsupported) {
+	err := m.terminateSessions(r, logoutRequest)
+	if err == nil || browserSessionEnded && errors.Is(err, ErrSessionTerminationUnsupported) {
 		return status
 	}
 	m.reportBackChannelError(r, fmt.Errorf("%w: %w", errFrontChannelLogoutNotTerminated, err))
+	if !browserSessionEnded {
+		status.StatusCode.Value = saml.StatusResponder
+		return status
+	}
 	status.StatusCode.StatusCode = &saml.StatusCode{Value: saml.StatusPartialLogout}
 	return status
 }

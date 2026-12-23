@@ -124,7 +124,8 @@ func ExampleService_Request() {
 			return
 		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			log.Printf("cannot start logout: %v", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		// remember msg.ID, to pass to ParseResponse (see x/samlsp/slo/pendinglogout)
@@ -165,7 +166,8 @@ func ExampleService_ParseRequest() {
 
 			msg, err := logout.Response(r.Context(), req)
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				log.Printf("cannot answer the logout request: %v", err)
+				http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 				return
 			}
 			msg.Write(w)

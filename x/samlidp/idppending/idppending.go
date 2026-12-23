@@ -43,7 +43,11 @@
 //
 // The cookie is encrypted and authenticated with AES-256-GCM, under a key
 // derived from the key passed to New, and bound to its slot: the browser
-// cannot read it, change it, or move it to another slot. It is encrypted,
+// cannot read it, change it, or move it to another slot. It also says which
+// IdP remembered it, with a hash of the entity ID of the Config: a request
+// was checked against the service providers of that IdP alone, by its
+// ParseAuthnRequest, so the Tracker of another IdP that has the same key,
+// like another tenant's on one server, does not return it. It is encrypted,
 // not only authenticated as the cookies of x/samlsp/pending are, because
 // what it holds is not the application's to choose: it is whatever the SP
 // put in its request, which may name the user (Subject), carry the SP's
@@ -98,16 +102,20 @@
 // assertion, and each InResponseTo, only once, as x/samlsp does; for SPs
 // that do not, pass RecordTaken to New. Take then also records each
 // request it returns in the samlidp.ReplayState of the Config (see
-// samlidp.WithReplayState), under samlidp.ReplayKey of the SP and the
-// request's ID prefixed with "AuthnRequestTaken:" (or, for an
-// IdP-initiated login, which has no ID, the handle's random value prefixed
-// with "IDPInitiatedTaken:"), until the cookie expires, and refuses one
-// already recorded with ErrTaken. The record must be shared by every
-// server that serves the login, which the default, in memory, is not. A
-// request that the SP sends again, unsigned, is a new request to Remember,
-// but its ID is the same, so with RecordTaken it is refused once its first
-// copy has been taken. (ParseAuthnRequest already accepts a signed request
-// only once.)
+// samlidp.WithReplayState), under samlidp.ReplayKey of the SP and, for a
+// request that is Signed, its ID prefixed with "AuthnRequestTaken:", or,
+// for any other, the handle's random value prefixed with "UnsignedTaken:"
+// (for an IdP-initiated login, which has no ID, with "IDPInitiatedTaken:"),
+// until the cookie expires, and refuses one already recorded with
+// ErrTaken. The record must be shared by every server that serves the
+// login, which the default, in memory, is not.
+//
+// The ID of a request is tied to the SP only by a verified signature.
+// Anyone can send an unsigned request that carries the ID of a request
+// waiting in another browser, and that must not get the waiting one
+// refused. An unsigned request is therefore recorded by its cookie, not by
+// its ID, and one that the SP sends again is a new request to Remember and
+// to Take. (ParseAuthnRequest already accepts a signed request only once.)
 //
 // # Security
 //
@@ -189,8 +197,9 @@ const minCookieSize = 512
 
 // ErrNotFound is returned by Take and Peek when the browser has no
 // request for the handle: it was never remembered in this browser, it was
-// already taken, it was replaced by a later request in its slot, or the
-// handle is malformed.
+// already taken, it was replaced by a later request in its slot, it is a
+// request that the Tracker of another IdP remembered, or the handle is
+// malformed.
 var ErrNotFound = errors.New("idppending: no request is waiting for this handle")
 
 // ErrExpired is returned by Take and Peek when the request for the handle
@@ -211,6 +220,7 @@ var ErrTaken = errors.New("idppending: the request was already taken")
 // one with New. It is safe for concurrent use.
 type Tracker struct {
 	config *samlidp.Config
+	idp    string // idpTag of the entity ID of config
 	aead   cipher.AEAD
 	prefix string
 	path   string
@@ -301,8 +311,10 @@ const cipherKeyLabel = "github.com/crewjam/saml/x/samlidp/idppending AES-256-GCM
 // New returns a Tracker for the requests of config, whose cookies are
 // encrypted under key. key must be at least MinKeyLength random bytes,
 // kept secret and shared by every server that serves the login. Changing
-// it fails the requests waiting. The Tracker reads the time with
-// config.Now and random values from config.Rand.
+// it fails the requests waiting. Several IdPs may use one key for their
+// Trackers: a Tracker returns a request only if it was remembered for the
+// entity ID of its own config. The Tracker reads the time with config.Now
+// and random values from config.Rand.
 func New(config *samlidp.Config, key []byte, opts ...Option) (*Tracker, error) {
 	if config == nil {
 		return nil, errors.New("idppending: the config is nil")
@@ -326,6 +338,7 @@ func New(config *samlidp.Config, key []byte, opts ...Option) (*Tracker, error) {
 	}
 	t := &Tracker{
 		config: config,
+		idp:    idpTag(config.EntityID()),
 		aead:   aead,
 		prefix: DefaultCookiePrefix,
 		path:   "/",
@@ -404,6 +417,7 @@ func (t *Tracker) Remember(w http.ResponseWriter, r *http.Request, req *samlidp.
 	p := compact(req)
 	p.Token = base64.RawURLEncoding.EncodeToString(token[:])
 	p.Expires = t.config.Now().Add(t.maxAge).Unix()
+	p.IDP = t.idp
 	body, err := json.Marshal(p)
 	if err != nil {
 		return "", err
@@ -481,7 +495,8 @@ func (t *Tracker) chooseSlot(r *http.Request) (int, error) {
 // handle's slot holds a cookie that is not valid, and, with RecordTaken,
 // ErrTaken if it was already taken, or another error if it cannot be
 // recorded. It clears the cookie in all those cases but the first, which
-// leaves the slot to the request in it.
+// leaves the slot to the request in it, and ErrInvalid: another IdP of the
+// host, with another key, may have set the cookie that is not valid.
 func (t *Tracker) Take(w http.ResponseWriter, r *http.Request, handle string) (*samlidp.AuthnRequest, error) {
 	name, p, err := t.find(r, handle)
 	if name != "" {
@@ -492,9 +507,16 @@ func (t *Tracker) Take(w http.ResponseWriter, r *http.Request, handle string) (*
 	}
 	req, _ := p.expand() // open checked it
 	if t.record {
+		// The ID belongs to the SP only if a signature was verified. The
+		// sender of an unsigned request picks its ID, and may pick the ID
+		// of a request that waits in another browser, so an unsigned
+		// request is recorded by its cookie's random value, not its ID.
 		id := "AuthnRequestTaken:" + req.ID
-		if req.ID == "" {
+		switch {
+		case req.ID == "":
 			id = "IDPInitiatedTaken:" + p.Token
+		case !req.Signed:
+			id = "UnsignedTaken:" + p.Token
 		}
 		if err := t.config.Consume(r.Context(), req.ServiceProvider, id, time.Unix(p.Expires, 0)); err != nil {
 			if errors.Is(err, saml.ErrAssertionReplayed) {
@@ -522,7 +544,7 @@ func (t *Tracker) Peek(r *http.Request, handle string) (*samlidp.AuthnRequest, e
 
 // find returns the payload of the cookie of r that handle names. name is
 // the name of a cookie to clear: that of the handle's slot, if it holds
-// the request but it expired, or a cookie that is not valid.
+// the request, whether it expired or not.
 func (t *Tracker) find(r *http.Request, handle string) (name string, _ payload, _ error) {
 	slotText, token, ok := strings.Cut(handle, ".")
 	if !ok || len(token) != base64.RawURLEncoding.EncodedLen(tokenSize) {
@@ -549,6 +571,12 @@ func (t *Tracker) find(r *http.Request, handle string) (name string, _ payload, 
 			invalid = true
 		case !hmac.Equal([]byte(p.Token), []byte(token)):
 			other = true // a later request replaced it
+		case p.IDP != t.idp:
+			// It is a request of another IdP whose Tracker has the same
+			// key. That IdP's ParseAuthnRequest accepted it, which does
+			// not say that this one's would; and it is still waiting
+			// there, so the cookie is left alone.
+			other = true
 		case t.config.Now().Unix() >= p.Expires:
 			expired = &p
 		default:
@@ -561,7 +589,9 @@ func (t *Tracker) find(r *http.Request, handle string) (name string, _ payload, 
 	case other:
 		return "", payload{}, ErrNotFound
 	case invalid:
-		return name, payload{}, ErrInvalid
+		// Left in place: a cookie made with another key may be the request
+		// of another IdP whose cookies the browser also sends to this one.
+		return "", payload{}, ErrInvalid
 	default:
 		return "", payload{}, ErrNotFound
 	}

@@ -186,6 +186,9 @@ func TestParseXMLAttributeQueryResponseUnknownConditions(t *testing.T) {
 			assert.Check(t, is.Len(result.Assertions, 1))
 
 			e.sp.RejectUnknownConditions = true
+			// OneTimeUse needs a ReplayCache to be enforceable; without one
+			// it is refused (TestParseXMLAttributeQueryResponseOneTimeUse).
+			e.sp.ReplayCache = memoryReplayCache{}
 			result, err = e.sp.ParseXMLAttributeQueryResponse(buf, query)
 			if tc.unknown == (xml.Name{}) {
 				assert.NilError(t, err)
@@ -199,6 +202,34 @@ func TestParseXMLAttributeQueryResponseUnknownConditions(t *testing.T) {
 			assert.Check(t, is.ErrorContains(ire.PrivateErr, conditionsUnknownErr))
 		})
 	}
+}
+
+// The attribute query twin of TestParseXMLResponseOneTimeUse (saml-core
+// §2.5.1.5): with RejectUnknownConditions and no ReplayCache an answer whose
+// assertion has OneTimeUse is refused; with a ReplayCache it is accepted once.
+func TestParseXMLAttributeQueryResponseOneTimeUse(t *testing.T) {
+	e := aqSetup(t)
+	query := e.aqQuery(t)
+	buf := e.aqSOAP(t, query, aqOptions{signAssertion: true, assertion: func(a *Assertion) {
+		a.Conditions.OneTimeUse = &OneTimeUse{}
+	}})
+	parse := func() error {
+		_, err := e.sp.ParseXMLAttributeQueryResponse(buf, query)
+		return err
+	}
+
+	assert.Check(t, parse(), "accepted without RejectUnknownConditions, as before")
+
+	e.sp.RejectUnknownConditions = true
+	err := parse()
+	assert.Check(t, errors.Is(err, ErrUnsupported), "%v", err)
+	var ire *InvalidResponseError
+	assert.Assert(t, errors.As(err, &ire))
+	assert.Check(t, is.ErrorContains(ire.PrivateErr, "OneTimeUse"))
+
+	e.sp.ReplayCache = memoryReplayCache{}
+	assert.Check(t, parse(), "accepted once with a ReplayCache")
+	assert.Check(t, errors.Is(parse(), ErrAssertionReplayed), "and only once")
 }
 
 func TestParseXMLAttributeQueryResponseValidateUnknownConditions(t *testing.T) {

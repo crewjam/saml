@@ -57,6 +57,10 @@ type Options struct {
 	//
 	// It is not the freshness limit of the response: the response's
 	// IssueInstant is still checked against saml.MaxIssueDelay.
+	//
+	// When ForceAuthn is set it also limits, together with the clock skew,
+	// how old the IdP's authentication of the user may be: the ACS refuses
+	// an assertion with an older AuthnInstant. See Middleware.ServeACS.
 	TrackedRequestMaxAge time.Duration
 
 	CookieName     string

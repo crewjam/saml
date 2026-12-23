@@ -1,6 +1,7 @@
 package samlmd
 
 import (
+	"encoding/xml"
 	"fmt"
 	"time"
 
@@ -58,4 +59,86 @@ func Expired(md *saml.EntityDescriptor, roles Roles, now time.Time) error {
 		return fmt.Errorf("metadata for %q expired at %s: %w", md.EntityID, validUntil.UTC().Format(time.RFC3339), saml.ErrExpired)
 	}
 	return nil
+}
+
+// zeroCacheDuration reports whether the metadata in data sets a
+// cacheDuration of zero on the entity with entityID, on one of its roles or
+// on an EntitiesDescriptor around it. The saml types do not tell that from
+// an absent cacheDuration, so Validity cannot.
+func zeroCacheDuration(data []byte, entityID string, roles Roles) bool {
+	var root cachePolicy
+	return xml.Unmarshal(data, &root) == nil && root.zeroFor(entityID, roles, false)
+}
+
+// cachePolicy is the cacheDuration of an EntitiesDescriptor, an
+// EntityDescriptor or a role, and of the elements in it.
+type cachePolicy struct {
+	EntityID      unqualifiedAttr `xml:"entityID,attr"`
+	CacheDuration unqualifiedAttr `xml:"cacheDuration,attr"`
+
+	EntitiesDescriptors []cachePolicy `xml:"urn:oasis:names:tc:SAML:2.0:metadata EntitiesDescriptor"`
+	EntityDescriptors   []cachePolicy `xml:"urn:oasis:names:tc:SAML:2.0:metadata EntityDescriptor"`
+
+	IDPSSODescriptors             []cachePolicy `xml:"urn:oasis:names:tc:SAML:2.0:metadata IDPSSODescriptor"`
+	AttributeAuthorityDescriptors []cachePolicy `xml:"urn:oasis:names:tc:SAML:2.0:metadata AttributeAuthorityDescriptor"`
+	SPSSODescriptors              []cachePolicy `xml:"urn:oasis:names:tc:SAML:2.0:metadata SPSSODescriptor"`
+}
+
+// unqualifiedAttr is the value of an attribute that is in no namespace.
+type unqualifiedAttr string
+
+// UnmarshalXMLAttr implements xml.UnmarshalerAttr. It is also called for an
+// attribute with the same local name in a namespace, which it ignores.
+func (a *unqualifiedAttr) UnmarshalXMLAttr(attr xml.Attr) error {
+	if attr.Name.Space == "" {
+		*a = unqualifiedAttr(attr.Value)
+	}
+	return nil
+}
+
+// zero reports whether p's own cacheDuration is set, to zero.
+func (p *cachePolicy) zero() bool {
+	var d saml.Duration
+	return p.CacheDuration != "" && d.UnmarshalText([]byte(p.CacheDuration)) == nil && d == 0
+}
+
+// zeroFor reports whether a cacheDuration of zero applies to the entity
+// with entityID, if it is p or in p. outer is whether an element around p
+// sets one.
+func (p *cachePolicy) zeroFor(entityID string, roles Roles, outer bool) bool {
+	zero := outer || p.zero()
+	if string(p.EntityID) == entityID {
+		return zero || p.zeroRole(roles)
+	}
+	for _, children := range [][]cachePolicy{p.EntityDescriptors, p.EntitiesDescriptors} {
+		for i := range children {
+			if children[i].zeroFor(entityID, roles, zero) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// zeroRole reports whether one of the roles of the entity p has a
+// cacheDuration of zero.
+func (p *cachePolicy) zeroRole(roles Roles) bool {
+	// An entity with only the roles that do, for roles to choose from.
+	var md saml.EntityDescriptor
+	for i := range p.IDPSSODescriptors {
+		if p.IDPSSODescriptors[i].zero() {
+			md.IDPSSODescriptors = append(md.IDPSSODescriptors, saml.IDPSSODescriptor{})
+		}
+	}
+	for i := range p.AttributeAuthorityDescriptors {
+		if p.AttributeAuthorityDescriptors[i].zero() {
+			md.AttributeAuthorityDescriptors = append(md.AttributeAuthorityDescriptors, saml.AttributeAuthorityDescriptor{})
+		}
+	}
+	for i := range p.SPSSODescriptors {
+		if p.SPSSODescriptors[i].zero() {
+			md.SPSSODescriptors = append(md.SPSSODescriptors, saml.SPSSODescriptor{})
+		}
+	}
+	return len(roles(&md)) > 0
 }

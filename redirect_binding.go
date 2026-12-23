@@ -148,12 +148,24 @@ func parseRedirectBindingQuery(rawQuery, messageParam string) (*redirectBindingM
 	return rv, nil
 }
 
+// errSignatureVerifierDetached is the error for a message that arrives with
+// the detached signature of the HTTP-Redirect or HTTP-POST-SimpleSign binding
+// while SignatureVerifier is set. Which signatures are accepted is then for
+// the SignatureVerifier to say, and it can only be handed an XML signature.
+// Checking a detached one against the IDP's certificates would accept it
+// behind the verifier's back, so it is refused instead.
+var errSignatureVerifierDetached = errors.New("a SignatureVerifier cannot be used to verify HTTP-Redirect or HTTP-POST-SimpleSign binding signatures, only XML signatures")
+
 // redirectBindingCerts returns the IDP certificates that may have produced an
 // HTTP-Redirect binding signature. It follows the same configuration rules as
 // validateSignature, except that a fingerprint-only configuration cannot be
 // used: that mode trusts the certificate embedded in the XML signature, and the
-// redirect binding does not transmit one.
+// redirect binding does not transmit one. A SignatureVerifier rules out these
+// signatures altogether (see errSignatureVerifierDetached).
 func (sp *ServiceProvider) redirectBindingCerts() ([]*x509.Certificate, error) {
+	if sp.SignatureVerifier != nil {
+		return nil, errSignatureVerifierDetached
+	}
 	if sp.IDPMetadata == nil {
 		return nil, errors.New("saml config not set up properly, specify either idp metadata url or actual certificate")
 	}

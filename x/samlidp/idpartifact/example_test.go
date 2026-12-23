@@ -22,6 +22,8 @@ func Example() {
 		sps  samlidp.ServiceProviderFunc
 		// loggedIn returns the ID of the user of r, if they are logged in.
 		loggedIn func(r *http.Request) (string, bool)
+		// loginTime returns the time at which the user of r logged in.
+		loginTime func(r *http.Request) time.Time
 	)
 
 	config, err := samlidp.New("https://idp.example.com/saml/metadata", sps,
@@ -54,12 +56,16 @@ func Example() {
 			return
 		}
 		user, ok := loggedIn(r)
-		if !ok {
+		// A request with ForceAuthn wants the user to log in again, even
+		// if they already have a session (saml-core §3.4.1).
+		if !ok || req.ForceAuthn {
 			http.Redirect(w, r, "/login", http.StatusFound) // and keep req; see samlidp
 			return
 		}
+		// AuthnInstant is when the user logged in to this session, which
+		// is not the time of this request (saml-core §2.7.2).
 		msg, err := config.Response(r.Context(), req, samlidp.Subject{
-			NameID: user, NameIDFormat: saml.PersistentNameIDFormat, AuthnInstant: time.Now(),
+			NameID: user, NameIDFormat: saml.PersistentNameIDFormat, AuthnInstant: loginTime(r),
 		}, artifacts)
 		if err != nil {
 			http.Error(w, "cannot answer the login request", http.StatusInternalServerError)

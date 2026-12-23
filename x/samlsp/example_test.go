@@ -39,11 +39,15 @@ func Example() {
 	http.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
 		req, err := config.AuthnRequest(r.Context(), rand.Text())
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			// Log the error and send a fixed text: the error can name the
+			// IdP metadata URL and say why fetching it failed.
+			log.Printf("cannot start login: %v", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		if err := tracker.Remember(w, req, ""); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			log.Printf("cannot start login: %v", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		req.Write(w)
@@ -67,7 +71,8 @@ func Example() {
 			Groups []string `saml:"memberOf"`
 		}
 		if err := assertion.DecodeAttributes(&user); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			log.Printf("cannot decode the attributes: %v", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		// Start the application's own session here.

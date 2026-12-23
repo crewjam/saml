@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
 
@@ -34,6 +35,28 @@ func signToken(token *jwt.Token, signer crypto.Signer) (string, error) {
 	default:
 		return signWithCryptoSigner(token, signer)
 	}
+}
+
+// verifyTokenSignature returns an error unless signed, a compact JWT, ends in
+// a signature method accepts for signer's public key. It decodes no more.
+//
+// A token comes from a cookie, so its sender chooses every byte of it, and
+// jwt.Parser unmarshals the JSON of header and claims, which can be made
+// expensive to decode, before it verifies anything. The codecs therefore
+// call this first, so that the parser sees only tokens signed with our key.
+func verifyTokenSignature(signed string, method jwt.SigningMethod, signer crypto.Signer) error {
+	if strings.Count(signed, ".") != 2 {
+		return fmt.Errorf("%w: token contains an invalid number of segments", jwt.ErrTokenMalformed)
+	}
+	i := strings.LastIndexByte(signed, '.')
+	signature, err := base64.RawURLEncoding.DecodeString(signed[i+1:])
+	if err != nil {
+		return fmt.Errorf("%w: could not base64 decode signature: %w", jwt.ErrTokenMalformed, err)
+	}
+	if err := method.Verify(signed[:i], signature, signer.Public()); err != nil {
+		return fmt.Errorf("%w: %w", jwt.ErrTokenSignatureInvalid, err)
+	}
+	return nil
 }
 
 type keyKind int

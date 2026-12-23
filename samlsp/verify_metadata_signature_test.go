@@ -251,3 +251,18 @@ func TestFetchSignedMetadataByEntityID(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Check(t, is.Equal(md.EntityID, "https://idp1.example.org/idp"))
 }
+
+// encoding/xml reports x:entityID as an unqualified entityID when xmlns:x="",
+// which Namespaces in XML 1.0 forbids, so such metadata is refused.
+func TestParseSignedMetadataRefusesUndeclaredPrefix(t *testing.T) {
+	signer := testMetadataSigner(t)
+	certs := []*x509.Certificate{signer.cert}
+	aggregate := strings.Replace(signedTestAggregate,
+		`<EntityDescriptor entityID="https://idp1.example.org/idp">`,
+		`<EntityDescriptor entityID="https://idp1.example.org/idp" xmlns:x="" x:entityID="https://idp2.example.org/idp">`, 1)
+	assert.Assert(t, aggregate != signedTestAggregate)
+	buf := signer.sign(t, aggregate, nil)
+
+	_, err := ParseSignedMetadataByEntityID(buf, "https://idp2.example.org/idp", certs)
+	assert.Check(t, is.ErrorContains(err, "reserved namespace"))
+}
