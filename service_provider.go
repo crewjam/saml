@@ -550,6 +550,15 @@ type ServiceProvider struct {
 	// that the NameID is not disclosed to the browser.
 	EncryptLogoutNameID bool
 
+	// RequireLogoutSessionIndex, if true, makes MakeLogoutRequest,
+	// MakeRedirectLogoutRequest, MakePostLogoutRequest,
+	// MakeSimpleSignLogoutRequest and MakeSOAPLogoutRequest return an error,
+	// matching ErrMissingElement, instead of a LogoutRequest without a
+	// SessionIndex. A service provider must send at least one
+	// (saml-profiles §4.4.4.1); see WithSessionIndexes. If false, such a
+	// request is made: some IdPs send no SessionIndex at login.
+	RequireLogoutSessionIndex bool
+
 	// LogoutNameIDEncrypter, if set, encrypts the NameID of LogoutRequests
 	// for the IDP (see EncryptLogoutNameID). It is passed the IDP's
 	// *x509.Certificate as the key. Use it to select the key transport,
@@ -3267,6 +3276,20 @@ func (sp *ServiceProvider) SignLogoutRequest(req *LogoutRequest) error {
 // option is applied before the request is signed.
 type LogoutRequestOption func(*LogoutRequest)
 
+// WithNameID sets the NameID of a LogoutRequest to nameID, as it is, with its
+// Format and qualifiers. Pass the NameID of the assertion the IDP issued at
+// login: the one in the request must match it (saml-profiles-2.0-os
+// §4.4.4.1, saml-core-2.0-os §3.3.4). Without this option, only the value
+// given to MakeLogoutRequest is known, and the request has the Format this
+// service provider is configured to ask for (AuthnNameIDFormat), which may
+// not be the one the IDP issued. It replaces that value too.
+func WithNameID(nameID NameID) LogoutRequestOption {
+	return func(req *LogoutRequest) {
+		id := nameID
+		req.NameID = &id
+	}
+}
+
 // WithSessionIndex sets the SessionIndex element of a LogoutRequest, which
 // identifies the session at the IDP to terminate (saml-core-2.0-os section
 // 3.7.1). The value is typically the SessionIndex attribute of the
@@ -3302,6 +3325,11 @@ func WithSessionIndexes(sessionIndexes ...string) LogoutRequestOption {
 // MakeLogoutRequest produces a new LogoutRequest object for idpURL. If
 // sp.SignatureMethod is set, the request carries an enveloped XML signature,
 // which is what the HTTP-POST binding uses.
+//
+// The Single Logout profile (saml-profiles-2.0-os §4.4.4.1) requires the
+// request to name the user as the IDP did at login, and to carry at least one
+// SessionIndex: pass WithNameID and WithSessionIndexes with the NameID and the
+// SessionIndexes of the assertion. See also RequireLogoutSessionIndex.
 func (sp *ServiceProvider) MakeLogoutRequest(idpURL, nameID string, opts ...LogoutRequestOption) (*LogoutRequest, error) {
 	req, err := sp.makeLogoutRequest(idpURL, nameID, opts...)
 	if err != nil {
@@ -3342,12 +3370,24 @@ func (sp *ServiceProvider) makeUnsignedLogoutRequest(idpURL, nameID string, opts
 // encrypted if sp.EncryptLogoutNameID is set.
 func (sp *ServiceProvider) makeLogoutRequest(idpURL, nameID string, opts ...LogoutRequestOption) (*LogoutRequest, error) {
 	req := sp.makeUnsignedLogoutRequest(idpURL, nameID, opts...)
+	if err := sp.checkLogoutSessionIndex(req); err != nil {
+		return nil, err
+	}
 	if sp.EncryptLogoutNameID {
 		if err := sp.EncryptLogoutRequestNameID(req); err != nil {
 			return nil, err
 		}
 	}
 	return req, nil
+}
+
+// checkLogoutSessionIndex returns an error if req has no SessionIndex and
+// RequireLogoutSessionIndex is set.
+func (sp *ServiceProvider) checkLogoutSessionIndex(req *LogoutRequest) error {
+	if sp.RequireLogoutSessionIndex && len(req.AllSessionIndexes()) == 0 {
+		return classify(errors.New("cannot make a logout request without a SessionIndex: RequireLogoutSessionIndex is set"), ErrMissingElement)
+	}
+	return nil
 }
 
 // EncryptLogoutRequestNameID replaces the NameID of req with a

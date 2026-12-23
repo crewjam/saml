@@ -19,9 +19,9 @@ var errSOAPStartLogoutFailed = errors.New("saml: the IDP did not end the session
 // SingleLogoutService, and session must know the full NameID of its user.
 //
 // A session made before samlsp recorded the full NameID (see
-// SessionWithSAMLNameID) knows only its value. The front-channel request
-// carries the NameID Format and qualifiers this service provider asks
-// for, as it always has; over SOAP, without the browser's cookie at the IDP,
+// SessionWithSAMLNameID) knows only its value. For it, the front-channel
+// request carries the NameID Format and qualifiers this service provider
+// asks for, as it always has; over SOAP, without the browser's cookie at the IDP,
 // the NameID is all the IDP has to find the session by, so such sessions
 // are logged out through the browser instead.
 func (m *Middleware) soapLogoutNameID(session Session) (saml.NameID, bool) {
@@ -59,7 +59,7 @@ func (m *Middleware) startSOAPLogout(w http.ResponseWriter, r *http.Request, nam
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
-	m.startFrontChannelLogout(w, r, nameID.Value, opts, false)
+	m.startFrontChannelLogout(w, r, nameID.Value, append(opts, m.withSAMLNameID(nameID)), false)
 }
 
 // sendSOAPLogoutRequest sends the IDP a LogoutRequest for nameID with the
