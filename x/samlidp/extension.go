@@ -107,8 +107,8 @@ func (c *Config) Send(msg OutgoingMessage, opts ...IdentityProviderOption) (*Mes
 }
 
 // SignElement returns a copy of el with an enveloped XML signature made
-// with the key of WithSigningKey and the method of WithSignatureMethod (by
-// default SHA-256). The signature references el by its ID attribute, which
+// with the key of WithSigningKey and the method of WithSignatureMethod (see
+// there for the default). The signature references el by its ID attribute, which
 // el must have. It is placed right after el's Issuer child, if el has one,
 // as the SAML schema requires of protocol messages and assertions, and
 // last otherwise. el is not modified.

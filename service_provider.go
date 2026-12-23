@@ -304,6 +304,12 @@ type ServiceProvider struct {
 	// it verifies are limited, not its keys.
 	AlgorithmPolicy *AlgorithmPolicy
 
+	// PublishAlgorithms, if true, lists the signature and digest algorithms
+	// that this service provider accepts, as AlgorithmPolicy limits them, in
+	// its metadata, so that the IDP can choose one of them (SAML V2.0
+	// Metadata Profile for Algorithm Support). SHA-1 is not listed.
+	PublishAlgorithms bool
+
 	// ECDSASignatureEncoding is the encoding of the XML signatures this
 	// service provider makes with an ECDSA key. The default,
 	// ASN.1 DER, does not conform to XML Signature 1.1 §6.4.3; set it to
@@ -835,6 +841,11 @@ func (sp *ServiceProvider) Metadata() *EntityDescriptor {
 		}
 	}
 
+	var extensions *Extensions
+	if sp.PublishAlgorithms {
+		extensions = sp.AlgorithmPolicy.publish(nil)
+	}
+
 	return &EntityDescriptor{
 		EntityID:      firstSet(sp.EntityID, sp.MetadataURL.String()),
 		ValidUntil:    entityValidUntil,
@@ -847,6 +858,7 @@ func (sp *ServiceProvider) Metadata() *EntityDescriptor {
 						ProtocolSupportEnumeration: "urn:oasis:names:tc:SAML:2.0:protocol",
 						KeyDescriptors:             keyDescriptors,
 						ValidUntil:                 roleValidUntil,
+						Extensions:                 extensions,
 					},
 					SingleLogoutServices: sloEndpoints,
 					NameIDFormats:        []NameIDFormat{sp.metadataNameIDFormat()},
@@ -1212,8 +1224,8 @@ func (sp *ServiceProvider) MakeAuthenticationRequest(idpURL string, binding stri
 // SignedMetadata returns the SP metadata as an XML element carrying an
 // enveloped signature made with Key and Certificate (saml-metadata-2.0-os §3).
 //
-// It signs with SignatureMethod, or, when that is empty, with SHA-256 for the
-// key type; signing metadata does not require request signing to be enabled.
+// It signs with SignatureMethod, or, when that is empty, with the default for
+// Key (see AlgorithmPolicy.DefaultSignatureMethod); signing metadata does not require request signing to be enabled.
 // The signature references the EntityDescriptor by its ID attribute; one is
 // generated if the metadata does not have one. The returned element must be
 // serialized as-is: re-indenting it changes the signed content.
@@ -1350,11 +1362,11 @@ func (sp *ServiceProvider) signingContext(signatureMethod string) (*dsig.Signing
 
 // SignArtifactResolve adds the `Signature` element to the `ArtifactResolve`,
 // replacing any it already has. It signs with SignatureMethod or, when that
-// is empty, with SHA-256 for the type of Key.
+// is empty, with DefaultSignatureMethod.
 func (sp *ServiceProvider) SignArtifactResolve(req *ArtifactResolve) error {
 	signatureMethod := sp.SignatureMethod
-	if signatureMethod == "" && !signerutil.IsNil(sp.Key) {
-		signatureMethod = sp.AlgorithmPolicy.DefaultSignatureMethod(sp.Key.Public())
+	if signatureMethod == "" {
+		signatureMethod = sp.DefaultSignatureMethod()
 	}
 	signingContext, err := sp.signingContext(signatureMethod)
 	if err != nil {

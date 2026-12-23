@@ -3,7 +3,6 @@ package samlsp
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -136,7 +135,7 @@ func New(entityID string, identityProvider MetadataFunc, opts ...Option) (*Confi
 			return nil, err
 		}
 	}
-	if sp := c.spForMetadata(nil); sp.SignMetadata && signatureMethod(c.key) == "" {
+	if sp := c.spForMetadata(nil); sp.SignMetadata && !canSign(c.key) {
 		return nil, errors.New("samlsp: SignMetadata needs an RSA or ECDSA key (see WithSigningKey)")
 	}
 	if len(c.checks) > 0 {
@@ -147,10 +146,10 @@ func New(entityID string, identityProvider MetadataFunc, opts ...Option) (*Confi
 			}
 		}
 	}
-	if c.signRequests && signatureMethod(c.key) == "" {
+	if c.signRequests && !canSign(c.key) {
 		return nil, errors.New("samlsp: SignAuthnRequests needs an RSA or ECDSA key (see WithSigningKey)")
 	}
-	if signatureMethod(c.key) != "" {
+	if canSign(c.key) {
 		sp := c.spForMetadata(nil)
 		if err := sp.AlgorithmPolicy.CheckSigner(c.key.Public(), sp.LogoutSignatureMethod); err != nil {
 			return nil, fmt.Errorf("samlsp: WithSigningKey: %w", err)
@@ -467,8 +466,10 @@ func WithAuthnContextComparator(satisfies func(comparison saml.AuthnContextCompa
 // attribute queries, ArtifactResolves, signed metadata and SignElement. It
 // must suit the key of WithSigningKey: dsig.RSASHA256SignatureMethod,
 // RSASHA384 or RSASHA512 for an RSA key, and dsig.ECDSASHA256SignatureMethod,
-// ECDSASHA384 or ECDSASHA512 for an ECDSA key. SHA-1 is refused. The default
-// is SHA-256.
+// ECDSASHA384 or ECDSASHA512 for an ECDSA key. SHA-1 is refused. By
+// default it is the first that the IdP's metadata says it supports, if it
+// says so, and otherwise SHA-256, or SHA-384 for a P-384 key and SHA-512
+// for a P-521 key (see saml.AlgorithmPolicy.DefaultSignatureMethod).
 //
 // A ServiceProviderOption that sets the saml.ServiceProvider's
 // LogoutSignatureMethod changes the method of logout messages only; one
@@ -480,7 +481,7 @@ func WithSignatureMethod(method string) Option {
 
 // checkSignatureMethod returns an error if method cannot be used with key.
 func checkSignatureMethod(method string, key crypto.Signer) error {
-	if signatureMethod(key) == "" {
+	if !canSign(key) {
 		return errors.New("samlsp: WithSignatureMethod needs an RSA or ECDSA key (see WithSigningKey)")
 	}
 	_, isRSA := key.Public().(*rsa.PublicKey)
@@ -518,10 +519,7 @@ func (c *Config) signWithGeneralMethod(sp *saml.ServiceProvider) {
 	}
 	method := c.signatureMethod
 	if method == "" || checkSignatureMethod(method, sp.Key) != nil {
-		method = signatureMethod(sp.Key)
-		if method != "" {
-			method = sp.AlgorithmPolicy.DefaultSignatureMethod(sp.Key.Public())
-		}
+		method = sp.DefaultSignatureMethod()
 	}
 	sp.SignatureMethod = method
 }
@@ -727,9 +725,11 @@ func (c *Config) localServiceProvider() *saml.ServiceProvider {
 	}
 	harden(sp)
 	sp.AlgorithmPolicy = c.algorithmPolicy
+	// Let the IdP choose algorithms the SP accepts.
+	sp.PublishAlgorithms = true
 	method := c.signatureMethod
-	if method == "" && signatureMethod(c.key) != "" {
-		method = c.algorithmPolicy.DefaultSignatureMethod(c.key.Public())
+	if method == "" {
+		method = sp.DefaultSignatureMethod()
 	}
 	if c.signRequests {
 		sp.SignatureMethod = method
@@ -741,20 +741,9 @@ func (c *Config) localServiceProvider() *saml.ServiceProvider {
 	return sp
 }
 
-// signatureMethod returns the XML signature method for key, or "" if key is
-// nil or cannot make XML signatures.
-func signatureMethod(key crypto.Signer) string {
-	if signerutil.IsNil(key) {
-		return ""
-	}
-	switch key.Public().(type) {
-	case *rsa.PublicKey:
-		return dsig.RSASHA256SignatureMethod
-	case *ecdsa.PublicKey:
-		return dsig.ECDSASHA256SignatureMethod
-	default:
-		return ""
-	}
+// canSign reports whether key can make XML signatures.
+func canSign(key crypto.Signer) bool {
+	return (&saml.ServiceProvider{Key: key}).DefaultSignatureMethod() != ""
 }
 
 // Metadata returns the metadata of this service provider, to register it

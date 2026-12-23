@@ -3,7 +3,6 @@ package samlidp
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -23,7 +22,6 @@ import (
 	dsig "github.com/russellhaering/goxmldsig"
 
 	"github.com/crewjam/saml"
-	"github.com/crewjam/saml/internal/signerutil"
 	"github.com/crewjam/saml/internal/timelimit"
 	"github.com/crewjam/saml/internal/xmldsig"
 	"github.com/crewjam/saml/x/samlsp/replay"
@@ -108,7 +106,7 @@ func New(entityID string, serviceProviders ServiceProviderFunc, opts ...Option) 
 		}
 		c.ssoURL = *entityURL.ResolveReference(&url.URL{Path: "sso"})
 	}
-	if signatureMethod(c.key) == "" || c.certificate == nil {
+	if !canSign(c.key) || c.certificate == nil {
 		return nil, errors.New("samlidp: WithSigningKey with an RSA or ECDSA key and its certificate is required")
 	}
 	if !c.key.Public().(interface{ Equal(crypto.PublicKey) bool }).Equal(c.certificate.PublicKey) {
@@ -130,7 +128,7 @@ func New(entityID string, serviceProviders ServiceProviderFunc, opts ...Option) 
 		return nil, err
 	}
 	idp := c.identityProvider(nil)
-	if err := idp.AlgorithmPolicy.CheckSigner(idp.Signer.Public(), idp.SignatureMethod); err != nil {
+	if err := idp.AlgorithmPolicy.CheckSigner(idp.Signer.Public(), generalSignatureMethod(idp)); err != nil {
 		return nil, fmt.Errorf("samlidp: WithSigningKey: %w", err)
 	}
 	// An IdentityProviderOption may set the time limits too.
@@ -240,7 +238,10 @@ func WithNextSigningCertificates(certs ...*x509.Certificate) Option {
 // IdP signs. It must suit the key of WithSigningKey:
 // dsig.RSASHA256SignatureMethod, RSASHA384 or RSASHA512 for an RSA key,
 // and dsig.ECDSASHA256SignatureMethod, ECDSASHA384 or ECDSASHA512 for an
-// ECDSA key. SHA-1 is refused. The default is SHA-256.
+// ECDSA key. SHA-1 is refused. By default it is the first that the SP's
+// metadata says it supports, if it says so, and otherwise SHA-256, or
+// SHA-384 for a P-384 key and SHA-512 for a P-521 key (see
+// saml.AlgorithmPolicy.DefaultSignatureMethod).
 func WithSignatureMethod(method string) Option {
 	return optionFunc(func(c *Config, _ *configOptions) { c.signatureMethod = method })
 }
@@ -542,20 +543,9 @@ func urlPath(u *url.URL) string {
 	return "/"
 }
 
-// signatureMethod returns the default XML signature method for key, or ""
-// if key is nil or cannot make XML signatures.
-func signatureMethod(key crypto.Signer) string {
-	if signerutil.IsNil(key) {
-		return ""
-	}
-	switch key.Public().(type) {
-	case *rsa.PublicKey:
-		return dsig.RSASHA256SignatureMethod
-	case *ecdsa.PublicKey:
-		return dsig.ECDSASHA256SignatureMethod
-	default:
-		return ""
-	}
+// canSign reports whether key can make XML signatures.
+func canSign(key crypto.Signer) bool {
+	return (&saml.ServiceProvider{Key: key}).DefaultSignatureMethod() != ""
 }
 
 // checkSignatureMethod returns an error if method cannot be used with key.
@@ -591,10 +581,6 @@ func (c *Config) identityProvider(opts []IdentityProviderOption) *saml.IdentityP
 // unrestrictedIdentityProvider is identityProvider without the encryption
 // policy of EnableInsecureAESCBC and EnableInsecureRSAOAEPSHA1 applied.
 func (c *Config) unrestrictedIdentityProvider(opts []IdentityProviderOption) *saml.IdentityProvider {
-	method := c.signatureMethod
-	if method == "" {
-		method = c.algorithmPolicy.DefaultSignatureMethod(c.key.Public())
-	}
 	nameIDFormats := slices.Clone(c.nameIDFormats)
 	if len(nameIDFormats) == 0 {
 		// Package saml advertises transient by default.
@@ -607,7 +593,7 @@ func (c *Config) unrestrictedIdentityProvider(opts []IdentityProviderOption) *sa
 		ExtraCertificates: slices.Clone(c.extraCerts),
 		MetadataURL:       c.entityURL,
 		SSOURL:            c.ssoURL,
-		SignatureMethod:   method,
+		SignatureMethod:   c.signatureMethod, // if empty, package saml chooses one for each SP
 		NameIDFormats:     nameIDFormats,
 		Clock:             c.clock,
 		Rand:              c.Rand(),
@@ -622,6 +608,8 @@ func (c *Config) unrestrictedIdentityProvider(opts []IdentityProviderOption) *sa
 		idp.ValidDuration = &d
 	}
 	harden(idp)
+	// Let SPs choose algorithms the IdP accepts.
+	idp.PublishAlgorithms = true
 	idp.AlgorithmPolicy = c.algorithmPolicy
 	for _, opt := range c.idpOptions {
 		if opt != nil {
@@ -732,6 +720,15 @@ func (c *Config) ServeMetadata(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(buf) //nolint:gosec // our own metadata, served as application/samlmetadata+xml
 }
 
+// generalSignatureMethod returns the signature method of what idp signs for
+// no SP in particular, such as metadata.
+func generalSignatureMethod(idp *saml.IdentityProvider) string {
+	if idp.SignatureMethod != "" {
+		return idp.SignatureMethod
+	}
+	return idp.AlgorithmPolicy.DefaultSignatureMethod(idp.Signer.Public())
+}
+
 // signingContext returns a signing context for the key, certificates and
 // signature method of idp.
 func signingContext(idp *saml.IdentityProvider) (*dsig.SigningContext, error) {
@@ -740,7 +737,7 @@ func signingContext(idp *saml.IdentityProvider) (*dsig.SigningContext, error) {
 	for _, cert := range idp.Intermediates {
 		certs = append(certs, cert.Raw)
 	}
-	if err := idp.AlgorithmPolicy.CheckSigner(idp.Signer.Public(), idp.SignatureMethod); err != nil {
+	if err := idp.AlgorithmPolicy.CheckSigner(idp.Signer.Public(), generalSignatureMethod(idp)); err != nil {
 		return nil, fmt.Errorf("samlidp: cannot sign: %w", err)
 	}
 	ctx, err := xmldsig.NewSigningContext(idp.Signer, certs, xmldsig.ECDSAEncoding(idp.ECDSASignatureEncoding))
@@ -748,7 +745,7 @@ func signingContext(idp *saml.IdentityProvider) (*dsig.SigningContext, error) {
 		return nil, err
 	}
 	ctx.Canonicalizer = dsig.MakeC14N10ExclusiveCanonicalizerWithPrefixList("")
-	if err := ctx.SetSignatureMethod(idp.SignatureMethod); err != nil {
+	if err := ctx.SetSignatureMethod(generalSignatureMethod(idp)); err != nil {
 		return nil, err
 	}
 	return ctx, nil

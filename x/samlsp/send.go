@@ -257,7 +257,7 @@ func messageSigner(sp *saml.ServiceProvider, service Service) (*saml.ServiceProv
 	if service == SingleSignOnService && sp.SignatureMethod != "" {
 		method = sp.SignatureMethod
 	}
-	if signatureMethod(sp.Key) == "" {
+	if !canSign(sp.Key) {
 		method = ""
 	}
 	signer := *sp

@@ -333,10 +333,17 @@ func signMetadata(ed *EntityDescriptor, signingContext *dsig.SigningContext, ran
 }
 
 // defaultSignatureMethod returns the signature method used when none is
-// configured: SHA-256 with ECDSA for an ECDSA key, and with RSA otherwise.
-// SHA-1 based methods are deprecated for XML signatures.
+// configured. For an ECDSA key it is the one whose digest is as strong as
+// the curve (FIPS 186-5 §6.1.1), and for an RSA key it is SHA-256. SHA-1
+// based methods are deprecated for XML signatures.
 func defaultSignatureMethod(publicKey crypto.PublicKey) string {
-	if _, ok := publicKey.(*ecdsa.PublicKey); ok {
+	if key, ok := publicKey.(*ecdsa.PublicKey); ok {
+		switch size := key.Params().BitSize; {
+		case size > 384:
+			return dsig.ECDSASHA512SignatureMethod
+		case size > 256:
+			return dsig.ECDSASHA384SignatureMethod
+		}
 		return dsig.ECDSASHA256SignatureMethod
 	}
 	return dsig.RSASHA256SignatureMethod

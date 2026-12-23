@@ -21,7 +21,9 @@ New service providers should use `github.com/crewjam/saml/x/samlsp`. It implemen
 
 Each service provider must have an self-signed X.509 key pair established. You can generate your own with something like this:
 
-    openssl req -x509 -newkey rsa:2048 -keyout myservice.key -out myservice.cert -days 365 -nodes -subj "/CN=myservice.example.com"
+    openssl req -x509 -newkey rsa:3072 -keyout myservice.key -out myservice.cert -days 365 -nodes -subj "/CN=myservice.example.com"
+
+RSA keys should have at least 3072 bits if signatures made with them must hold up after 2030; 2048 is the least that XML Signature allows. A P-384 key (`-newkey ec -pkeyopt ec_paramgen_curve:P-384`) also works for signing, if your identity provider supports ECDSA, but identity providers cannot encrypt assertions to it: that needs an RSA key.
 
 We also need an identity provider. In our case, we'll use [samltest.dev](https://www.samltest.dev/), an identity provider designed for testing.
 
@@ -380,6 +382,8 @@ sp.AlgorithmPolicy = &saml.AlgorithmPolicy{MinRSAKeySize: 3072}
 ```
 
 It applies to what is accepted and to what is sent. `saml.CNSA1AlgorithmPolicy()` allows only the algorithms of NSA's CNSA 1.0 suite; many identity providers sign with SHA-256 and are refused by it. The core package sets no limit by default, and `x/samlsp` and `x/samlidp` refuse RSA keys smaller than 2048 bits.
+
+When no signature method is configured, it is the first one that the peer's metadata lists ([Metadata Profile for Algorithm Support](https://docs.oasis-open.org/security/saml/Post2.0/sstc-saml-metadata-algsupport-v1.0-cs01.html)) that suits the key, or else SHA-256, SHA-384 for a P-384 key and SHA-512 for a P-521 key. Set `PublishAlgorithms` to list the accepted algorithms in your own metadata; `x/samlsp` and `x/samlidp` do.
 
 ECDSA signatures in XML are sent as ASN.1 DER by default, which XML Signature does not allow: it requires the concatenation of r and s. The default is kept because DER is the only encoding that versions 0.6.5 and earlier, other users of goxmldsig, and ruby-saml verify. Implementations that follow XML Signature, such as libxmlsec and the one in Java, refuse it. To conform, set `ServiceProvider.ECDSASignatureEncoding` or `IdentityProvider.ECDSASignatureEncoding` to `ECDSASignatureXMLDSig`, or choose for each service provider with `IdentityProvider.ECDSASignatureEncodingFor`. Both encodings are always accepted. A later version may change the default. ECDSA signatures of the HTTP-Redirect and HTTP-POST-SimpleSign bindings, whose encoding the bindings do not specify, are sent as DER, as OpenSAML does, and accepted in either encoding.
 

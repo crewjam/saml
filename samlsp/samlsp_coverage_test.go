@@ -2,6 +2,7 @@ package samlsp
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -183,13 +184,23 @@ func TestCovSessionWithECDSAKeys(t *testing.T) {
 	}
 }
 
-func TestCovDefaultSigningMethodForKey(t *testing.T) {
-	assert.Check(t, is.Equal(dsig.RSASHA256SignatureMethod, defaultSigningMethodForKey(covRSAKey(t))))
-	assert.Check(t, is.Equal(dsig.ECDSASHA256SignatureMethod, defaultSigningMethodForKey(covECDSAKey(t, elliptic.P256()))))
-	assert.Check(t, is.Equal("", defaultSigningMethodForKey(nil)))
+func TestCovDefaultSignatureMethod(t *testing.T) {
+	method := func(key crypto.Signer, idpMetadata *saml.EntityDescriptor) string {
+		sp := DefaultServiceProvider(Options{URL: mustParseURL("https://sp.example.com/"), Key: key,
+			SignRequest: true, SignLogout: true, IDPMetadata: idpMetadata})
+		assert.Check(t, is.Equal(sp.SignatureMethod, sp.LogoutSignatureMethod))
+		return sp.SignatureMethod
+	}
+	assert.Check(t, is.Equal(dsig.RSASHA256SignatureMethod, method(covRSAKey(t), nil)))
+	assert.Check(t, is.Equal(dsig.ECDSASHA256SignatureMethod, method(covECDSAKey(t, elliptic.P256()), nil)))
+	assert.Check(t, is.Equal(dsig.ECDSASHA384SignatureMethod, method(covECDSAKey(t, elliptic.P384()), nil)))
+	assert.Check(t, is.Equal("", method(nil, nil)))
 	_, edKey, err := ed25519.GenerateKey(rand.Reader)
 	assert.Assert(t, err)
-	assert.Check(t, is.Equal("", defaultSigningMethodForKey(edKey)))
+	assert.Check(t, is.Equal("", method(edKey, nil)))
+	assert.Check(t, is.Equal(dsig.RSASHA512SignatureMethod, method(covRSAKey(t), &saml.EntityDescriptor{
+		Extensions: &saml.Extensions{SigningMethods: []saml.SigningMethod{{Algorithm: dsig.RSASHA512SignatureMethod}}},
+	})))
 }
 
 func TestCovDefaultServiceProvider(t *testing.T) {
