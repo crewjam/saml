@@ -975,11 +975,31 @@ type RequestedAttribute struct {
 	IsRequired *bool `xml:"isRequired,attr"`
 }
 
-// UnmarshalXML implements xml.Unmarshaler. It reads only unqualified
-// attributes (see unqualifiedAttributes).
+// UnmarshalXML implements xml.Unmarshaler. A RequestedAttribute holds
+// nothing but saml:AttributeValue elements (saml-core §2.7.3.1), and they
+// restrict the values the SP asks for (saml-metadata §2.4.4.2). A child
+// that encoding/xml would skip, such as an AttributeValue outside the
+// assertion namespace, would leave a RequestedAttribute that asks for
+// every value, so any other child element is an error.
+// It reads only unqualified attributes (see unqualifiedAttributes).
 func (m *RequestedAttribute) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	type Alias RequestedAttribute
-	return d.DecodeElement((*Alias)(m), unqualifiedAttributes(start))
+	aux := &struct {
+		Unknown []struct {
+			XMLName xml.Name
+		} `xml:",any"`
+		*Alias
+	}{
+		Alias: (*Alias)(m),
+	}
+	if err := d.DecodeElement(aux, unqualifiedAttributes(start)); err != nil {
+		return err
+	}
+	if len(aux.Unknown) > 0 {
+		name := aux.Unknown[0].XMLName
+		return fmt.Errorf("%s: unexpected element %s in namespace %q", start.Name.Local, name.Local, name.Space)
+	}
+	return nil
 }
 
 // AuthnAuthorityDescriptor represents the SAML AuthnAuthorityDescriptor object.
