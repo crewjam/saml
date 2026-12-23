@@ -169,6 +169,9 @@ func (c JWTSessionCodec) Decode(signed string) (Session, error) {
 	if signerutil.IsNil(c.Key) {
 		return nil, fmt.Errorf("decoding key is nil")
 	}
+	if err := verifyTokenSignature(signed, c.SigningMethod, c.Key); err != nil {
+		return nil, err
+	}
 	parser := jwt.NewParser(
 		jwt.WithValidMethods([]string{c.SigningMethod.Alg()}),
 		jwt.WithTimeFunc(func() time.Time { return clockNow(c.Clock) }),
