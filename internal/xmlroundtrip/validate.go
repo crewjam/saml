@@ -125,11 +125,12 @@ func Validate(data []byte) error {
 			}
 			declared = append(declared, n)
 			inScope += n
-			if len(declared) > MaxDepth {
+			switch {
+			case len(declared) > MaxDepth:
 				err = ErrTooDeep
-			} else if inScope > MaxNamespacesInScope {
+			case inScope > MaxNamespacesInScope:
 				err = ErrTooManyNamespaces
-			} else if len(t.Attr) > MaxAttributes {
+			case len(t.Attr) > MaxAttributes:
 				err = ErrTooManyAttributes
 			}
 		case xml.EndElement:

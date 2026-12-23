@@ -34,7 +34,7 @@ func (c decodeCountingCodec) Decode(signed string) (*TrackedRequest, error) {
 // requestCookie is a cookie for Request.AddCookie, which sends only its name
 // and value.
 func requestCookie(name, value string) *http.Cookie {
-	return &http.Cookie{Name: name, Value: value, Secure: true, HttpOnly: true, SameSite: http.SameSiteNoneMode}
+	return &http.Cookie{Name: name, Value: value, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode}
 }
 
 // A request may carry thousands of cookies that have the tracker's prefix.
