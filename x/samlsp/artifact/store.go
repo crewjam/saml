@@ -1,6 +1,7 @@
 package artifact
 
 import (
+	"container/heap"
 	"container/list"
 	"context"
 	"encoding/xml"
@@ -92,6 +93,7 @@ type MemoryStore struct {
 	mu       sync.Mutex
 	messages map[string]memoryEntry
 	order    list.List // of artifacts (strings), the one saved longest ago first
+	queue    expiryQueue
 }
 
 // maxTimerDelay bounds how long a message's timer waits, by the system
@@ -104,6 +106,39 @@ type memoryEntry struct {
 	message StoredMessage
 	stop    func() bool
 	elem    *list.Element // in MemoryStore.order
+	queued  *queued       // in MemoryStore.queue
+}
+
+type queued struct {
+	artifact  string
+	expiresAt time.Time
+	index     int // in MemoryStore.queue
+}
+
+// expiryQueue is a min-heap of the messages kept, ordered by expiry, which
+// lets removeExpired stop at the first message that has not expired. Each
+// message leaves it when forgotten, so it holds no more than the store.
+type expiryQueue []*queued
+
+func (q expiryQueue) Len() int           { return len(q) }
+func (q expiryQueue) Less(i, j int) bool { return q[i].expiresAt.Before(q[j].expiresAt) }
+func (q expiryQueue) Swap(i, j int) {
+	q[i], q[j] = q[j], q[i]
+	q[i].index, q[j].index = i, j
+}
+
+func (q *expiryQueue) Push(x any) {
+	e := x.(*queued)
+	e.index = len(*q)
+	*q = append(*q, e)
+}
+
+func (q *expiryQueue) Pop() any {
+	old := *q
+	e := old[len(old)-1]
+	old[len(old)-1] = nil
+	*q = old[:len(old)-1]
+	return e
 }
 
 // NewMemoryStore returns an empty MemoryStore.
@@ -128,10 +163,13 @@ func (s *MemoryStore) Save(_ context.Context, artifact string, m StoredMessage) 
 	if s.messages == nil {
 		s.messages = map[string]memoryEntry{}
 	}
+	q := &queued{artifact: artifact, expiresAt: m.ExpiresAt}
+	heap.Push(&s.queue, q)
 	s.messages[artifact] = memoryEntry{
 		message: m,
 		stop:    s.arm(artifact, m.ExpiresAt, s.now()),
 		elem:    s.order.PushBack(artifact),
+		queued:  q,
 	}
 	return nil
 }
@@ -141,6 +179,7 @@ func (s *MemoryStore) Save(_ context.Context, artifact string, m StoredMessage) 
 func (s *MemoryStore) remove(artifact string, e memoryEntry) {
 	e.stop()
 	s.order.Remove(e.elem)
+	heap.Remove(&s.queue, e.queued.index)
 	delete(s.messages, artifact)
 }
 
@@ -164,13 +203,14 @@ func (s *MemoryStore) arm(artifact string, expiresAt, now time.Time) func() bool
 	return time.AfterFunc(d, f).Stop
 }
 
-// removeExpired forgets every message that has expired by now. s.mu must
-// be held.
+// removeExpired forgets every message that has expired by now. It visits
+// only the expired ones, never the whole store: Save calls it each time
+// the store is full, and anyone who can start a login can keep it full.
+// s.mu must be held.
 func (s *MemoryStore) removeExpired(now time.Time) {
-	for artifact, e := range s.messages {
-		if now.After(e.message.ExpiresAt) {
-			s.remove(artifact, e)
-		}
+	for len(s.queue) > 0 && now.After(s.queue[0].expiresAt) {
+		artifact := s.queue[0].artifact
+		s.remove(artifact, s.messages[artifact])
 	}
 }
 
@@ -217,6 +257,7 @@ func (s *MemoryStore) expire(artifact string, expiresAt time.Time) {
 	now := s.now()
 	if now.After(expiresAt) {
 		s.order.Remove(e.elem)
+		heap.Remove(&s.queue, e.queued.index)
 		delete(s.messages, artifact)
 		return
 	}
