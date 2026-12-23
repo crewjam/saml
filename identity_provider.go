@@ -338,6 +338,26 @@ type IdentityProvider struct {
 	// SHA-1 is accepted.
 	RejectSHA1Signatures bool
 
+	// RejectExpiredSPMetadata, if true, refuses to rely on the metadata
+	// ServiceProviderProvider returns once it has expired: when the
+	// validUntil of the EntityDescriptor, or of one of its
+	// SPSSODescriptors, has passed, AuthnRequests and LogoutRequests from
+	// that service provider, LogoutResponses from it, IdP-initiated
+	// Responses to it and LogoutRequests sent to it while propagating a
+	// logout are refused with an error matching ErrExpired.
+	// saml-metadata-2.0-os §4.3.1 says expired metadata must not be relied
+	// on and a fresh copy must be retrieved. It is the IdP's counterpart of
+	// ServiceProvider.RejectExpiredIDPMetadata.
+	//
+	// Only validUntil is checked; cacheDuration is not, since the
+	// IdentityProvider does not know when the metadata was retrieved.
+	//
+	// It is off by default, because metadata whose validUntil has passed is
+	// commonly kept in use, and enabling this refuses every request from
+	// such a service provider until its metadata is refreshed.
+	// github.com/crewjam/saml/x/samlidp always refuses expired metadata.
+	RejectExpiredSPMetadata bool
+
 	// WantAuthnRequestsSigned, if true, makes the IdP refuse AuthnRequests
 	// that are not signed, with an error matching ErrInvalidSignature, and
 	// publishes WantAuthnRequestsSigned="true" in its metadata
@@ -634,6 +654,26 @@ func (idp *IdentityProvider) maxIssueDelay() time.Duration { return idp.limits()
 
 // now returns the current time as seen by this IdentityProvider. idp may be
 // nil, in which case the default clock is used.
+// checkSPMetadataNotExpired returns an error that matches ErrExpired if
+// RejectExpiredSPMetadata is set and the validUntil of md, the metadata of
+// a service provider, or of one of its SPSSODescriptors has passed.
+func (idp *IdentityProvider) checkSPMetadataNotExpired(md *EntityDescriptor) error {
+	if !idp.RejectExpiredSPMetadata || md == nil {
+		return nil
+	}
+	validUntil := md.ValidUntil
+	for i := range md.SPSSODescriptors {
+		roleValidUntil := md.SPSSODescriptors[i].ValidUntil
+		if roleValidUntil != nil && !roleValidUntil.IsZero() && (validUntil.IsZero() || roleValidUntil.Before(validUntil)) {
+			validUntil = *roleValidUntil
+		}
+	}
+	if !validUntil.IsZero() && !idp.now().Before(validUntil) {
+		return classify(fmt.Errorf("metadata of service provider %s expired at %s", md.EntityID, validUntil.UTC().Format(time.RFC3339)), ErrExpired)
+	}
+	return nil
+}
+
 func (idp *IdentityProvider) now() time.Time {
 	if idp == nil {
 		return clockNow(nil)
@@ -1059,6 +1099,12 @@ func (idp *IdentityProvider) NewIdpInitiatedRequest(r *http.Request, serviceProv
 	} else if err != nil {
 		return nil, fmt.Errorf("cannot find service provider %s: %w", serviceProviderID, err)
 	}
+	if req.ServiceProviderMetadata == nil {
+		return nil, classify(fmt.Errorf("cannot find service provider: %s", serviceProviderID), ErrUnknownServiceProvider)
+	}
+	if err := idp.checkSPMetadataNotExpired(req.ServiceProviderMetadata); err != nil {
+		return nil, err
+	}
 
 	// An unsolicited Response "SHOULD be delivered to the
 	// <md:AssertionConsumerService> endpoint of the service provider
@@ -1335,6 +1381,9 @@ func (req *IdpAuthnRequest) resolveServiceProvider() error {
 	}
 	if serviceProvider == nil {
 		return classify(fmt.Errorf("cannot find service provider %s", serviceProviderID), ErrUnknownServiceProvider)
+	}
+	if err := req.IDP.checkSPMetadataNotExpired(serviceProvider); err != nil {
+		return err
 	}
 	req.ServiceProviderMetadata = serviceProvider
 

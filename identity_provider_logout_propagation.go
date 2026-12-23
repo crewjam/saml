@@ -502,6 +502,9 @@ func (idp *IdentityProvider) participantMetadata(r *http.Request, participant Se
 	if metadata == nil {
 		return nil, errors.New("no metadata")
 	}
+	if err := idp.checkSPMetadataNotExpired(metadata); err != nil {
+		return nil, err
+	}
 	return metadata, nil
 }
 
@@ -903,6 +906,9 @@ func (idp *IdentityProvider) ValidateLogoutResponse(r *http.Request, serviceProv
 	metadata, err := idp.ServiceProviderProvider.GetServiceProvider(r, serviceProviderID)
 	if err != nil || metadata == nil {
 		return nil, fmt.Errorf("cannot find service provider %s: %v", serviceProviderID, err)
+	}
+	if err := idp.checkSPMetadataNotExpired(metadata); err != nil {
+		return nil, err
 	}
 	certs, err := spSigningCerts(metadata)
 	if err != nil {
