@@ -327,6 +327,13 @@ func (c *Config) AuthnRequest(ctx context.Context, relayState string, opts ...Au
 		Sign:       c.signRequests,
 		Build: func(sp *saml.ServiceProvider, destination string, modify func(any) error) (*etree.Element, error) {
 			idpEntityID = sp.IDPMetadata.EntityID
+			if idpEntityID == "" {
+				// A login recorded with no IdP is one that any IdP may
+				// answer (x/samlsp/pending). checkIDPMetadata has
+				// refused metadata without an entityID, but a
+				// ServiceProviderOption may have swapped it since then.
+				return nil, errNoIDPEntityID
+			}
 			if o.forceAuthn {
 				t := true
 				sp.ForceAuthn = &t

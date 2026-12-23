@@ -129,7 +129,9 @@
 // is then "" and Login.ResponseOption does not check the Issuer. Such
 // cookies expire within the max age of the Tracker that set them
 // (DefaultMaxAge), and the MAC stops anyone from removing the IdP from a
-// newer cookie.
+// newer cookie. A cookie that Remember sets for a Message of
+// Config.AuthnRequest always has one, since AuthnRequest refuses an IdP
+// whose metadata has no entityID.
 //
 // This package is built only on the public API of x/samlsp, which itself
 // leaves sessions and cookies to the application. Applications that keep

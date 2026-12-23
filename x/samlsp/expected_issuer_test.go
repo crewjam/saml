@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/crewjam/saml"
@@ -111,6 +112,47 @@ func TestMessageIdentityProvider(t *testing.T) {
 		if msg.IdentityProvider() != tc.want {
 			t.Errorf("%s: IdentityProvider = %q, want %q", tc.name, msg.IdentityProvider(), tc.want)
 		}
+	}
+}
+
+// A login cannot be recorded as sent to an IdP whose metadata has no
+// entityID. AuthnRequest refuses such metadata, from a MetadataFunc and
+// from a ServiceProviderOption alike, instead of returning a Message that
+// names no IdP and so leaves WithExpectedIssuer nothing to check.
+func TestIdentityProviderWithoutEntityID(t *testing.T) {
+	ti := newTestIDP(t)
+	cfg := newTestConfig(t, ti)
+	nameless := *ti.idp.Metadata()
+	nameless.EntityID = ""
+
+	for _, tc := range []struct {
+		name string
+		opt  samlsp.AuthnOption
+	}{
+		{"MetadataFunc", samlsp.WithIdentityProvider(samlsp.StaticMetadata(&nameless))},
+		{"ServiceProviderOption", samlsp.WithServiceProvider(func(sp *saml.ServiceProvider) { sp.IDPMetadata = &nameless })},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg, err := cfg.AuthnRequest(t.Context(), "s", tc.opt)
+			if err == nil {
+				t.Fatalf("AuthnRequest: no error; IdentityProvider = %q", msg.IdentityProvider())
+			}
+			if !strings.Contains(err.Error(), "no entityID") {
+				t.Errorf("AuthnRequest: %v", err)
+			}
+		})
+	}
+
+	// ParseResponse refuses the metadata as well, without reading the
+	// Response: the error is about the entityID, not about the Issuer.
+	msg, err := cfg.AuthnRequest(t.Context(), "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cfg.ParseResponse(t.Context(), login(t, ti, msg), samlsp.WithRequestID(msg.ID),
+		samlsp.WithIdentityProvider(samlsp.StaticMetadata(&nameless)))
+	if err == nil || !strings.Contains(err.Error(), "no entityID") {
+		t.Errorf("ParseResponse: %v", err)
 	}
 }
 

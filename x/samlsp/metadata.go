@@ -27,7 +27,8 @@ import (
 // example, to read metadata from a database, or to pick the IdP of a tenant
 // named in ctx.
 //
-// The returned metadata must not be modified afterwards.
+// The returned metadata must not be modified afterwards. It must have an
+// entityID: the methods of Config that use it fail when it has none.
 type MetadataFunc func(ctx context.Context) (*saml.EntityDescriptor, error)
 
 // StaticMetadata returns a MetadataFunc that always returns md.
@@ -215,9 +216,9 @@ func StaticMetadataBytes(data []byte, opts ...MetadataOption) MetadataFunc {
 // data may be an EntityDescriptor or an EntitiesDescriptor aggregate; the
 // result is the IdP's EntityDescriptor. It returns an error if data is not
 // metadata, is not signed by one of the WithMetadataSigners certificates,
-// or describes no single identity provider; and one that matches
-// saml.ErrExpired if, by the clock of WithClock, the validUntil
-// (saml-metadata §2.2.1) has passed of the IdP's entity, of its
+// describes no single identity provider, or gives it no entityID; and one
+// that matches saml.ErrExpired if, by the clock of WithClock, the
+// validUntil (saml-metadata §2.2.1) has passed of the IdP's entity, of its
 // IDPSSODescriptor or AttributeAuthorityDescriptor roles, or of an
 // EntitiesDescriptor around it.
 func ParseMetadata(data []byte, opts ...MetadataOption) (*saml.EntityDescriptor, error) {
@@ -368,14 +369,26 @@ func newRemote(metadataURL string, o metadataOptions) *samlmd.Remote {
 	}
 }
 
+var errNoIDPEntityID = errors.New("samlsp: the identity provider metadata has no entityID")
+
 // checkIDPMetadata returns an error if md does not describe an identity
 // provider: an entity with an IDPSSODescriptor or, for QueryAttributes
 // only, an AttributeAuthorityDescriptor. The methods that need an
 // IDPSSODescriptor fail without one: AuthnRequest and Send with an error
 // matching ErrNoEndpoint, and ParseResponse with checkIDPSSO's.
+//
+// It returns an error as well if md has no entityID, a required attribute
+// (saml-metadata §2.3.2). The entity ID is what sets this IdP apart from
+// the others the SP trusts: its messages must carry it as their Issuer,
+// and a login is recorded as sent to it (Message.IdentityProvider,
+// WithExpectedIssuer). Without one a login would name no IdP, and
+// x/samlsp/pending reads that as a login any IdP may answer.
 func checkIDPMetadata(md *saml.EntityDescriptor) error {
 	if md == nil {
 		return errors.New("samlsp: nil identity provider metadata")
+	}
+	if md.EntityID == "" {
+		return errNoIDPEntityID
 	}
 	if len(md.IDPSSODescriptors) == 0 && len(md.AttributeAuthorityDescriptors) == 0 {
 		return fmt.Errorf("samlsp: metadata for %q has no IDPSSODescriptor or AttributeAuthorityDescriptor", md.EntityID)
