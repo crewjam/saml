@@ -164,7 +164,7 @@ func (DefaultResponseWriter) WriteResponse(w http.ResponseWriter, req *IdpAuthnR
 type IdentityProvider struct {
 	Key                     crypto.PrivateKey
 	Signer                  crypto.Signer
-	Logger                  logger.Interface
+	Logger                  logger.Interface // if nil, logger.DefaultLogger is used
 	Certificate             *x509.Certificate
 	Intermediates           []*x509.Certificate
 	MetadataURL             url.URL
@@ -387,6 +387,23 @@ type IdentityProvider struct {
 	// HTTP 400. It is off by default. A RelayState the IdP echoes in a
 	// Response or LogoutResponse is never checked.
 	LimitRelayStateLength bool
+
+	// AcceptCBCEncryptedID, if true, lets ServeSLO and
+	// IdpLogoutRequest.Validate decrypt the EncryptedID of a LogoutRequest
+	// that is encrypted with a block cipher in CBC mode (aes128-cbc,
+	// aes192-cbc, aes256-cbc), and lists those ciphers in the IdP metadata.
+	// If false, such a request is refused before anything is decrypted, with
+	// an error matching ErrUnsupported, and only AES-GCM is listed.
+	//
+	// CBC does not authenticate the ciphertext, and the signature on the
+	// request shows who sent the EncryptedID, not who encrypted it. Whether
+	// the IdP answers with a LogoutResponse tells the sender whether the
+	// ciphertext decrypted to an identifier, so a service provider could put
+	// the EncryptedKey of another one's EncryptedID in requests of its own,
+	// with ciphertexts of its choosing, and learn that identifier from the
+	// answers. Set it only for service providers that cannot encrypt with
+	// AES-GCM.
+	AcceptCBCEncryptedID bool
 
 	// AcceptLogoutRequestBaseID, if true, lets ServeSLO and
 	// IdpLogoutRequest.Validate accept a LogoutRequest whose principal is a
@@ -653,6 +670,23 @@ func (idp *IdentityProvider) Metadata() *EntityDescriptor {
 		nameIDFormats = []NameIDFormat{TransientNameIDFormat}
 	}
 
+	// In order of preference: AES-GCM first, as for the SP metadata. The
+	// IdP decrypts all of them (see DecryptionKeys), AES-CBC only with
+	// AcceptCBCEncryptedID.
+	encryptionMethods := []EncryptionMethod{
+		{Algorithm: xmlenc.AES256GCM.Algorithm()},
+		{Algorithm: xmlenc.AES128GCM.Algorithm()},
+		{Algorithm: xmlenc.AES192GCM.Algorithm()},
+	}
+	if idp.AcceptCBCEncryptedID {
+		encryptionMethods = append(encryptionMethods,
+			EncryptionMethod{Algorithm: "http://www.w3.org/2001/04/xmlenc#aes128-cbc"},
+			EncryptionMethod{Algorithm: "http://www.w3.org/2001/04/xmlenc#aes192-cbc"},
+			EncryptionMethod{Algorithm: "http://www.w3.org/2001/04/xmlenc#aes256-cbc"},
+		)
+	}
+	encryptionMethods = append(encryptionMethods, EncryptionMethod{Algorithm: "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"})
+
 	ed := &EntityDescriptor{
 		EntityID:      idp.entityID(),
 		ValidUntil:    idp.now().Add(validDuration),
@@ -682,18 +716,7 @@ func (idp *IdentityProvider) Metadata() *EntityDescriptor {
 										},
 									},
 								},
-								// In order of preference: AES-GCM first, as
-								// for the SP metadata. The IdP decrypts all of
-								// them (see DecryptionKeys).
-								EncryptionMethods: []EncryptionMethod{
-									{Algorithm: xmlenc.AES256GCM.Algorithm()},
-									{Algorithm: xmlenc.AES128GCM.Algorithm()},
-									{Algorithm: xmlenc.AES192GCM.Algorithm()},
-									{Algorithm: "http://www.w3.org/2001/04/xmlenc#aes128-cbc"},
-									{Algorithm: "http://www.w3.org/2001/04/xmlenc#aes192-cbc"},
-									{Algorithm: "http://www.w3.org/2001/04/xmlenc#aes256-cbc"},
-									{Algorithm: "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"},
-								},
+								EncryptionMethods: encryptionMethods,
 							},
 						},
 					},
@@ -833,8 +856,17 @@ func (idp *IdentityProvider) ServeMetadata(w http.ResponseWriter, r *http.Reques
 // an error when OnError is nil: it logs err to Logger and responds with
 // status. An OnError can call it for the errors it does not handle itself.
 func (idp *IdentityProvider) DefaultOnError(w http.ResponseWriter, _ *http.Request, status int, err error) {
-	idp.Logger.Printf("%s", err)
+	idp.logf("%s", err)
 	http.Error(w, http.StatusText(status), status)
+}
+
+// logf logs to Logger, or to logger.DefaultLogger when Logger is not set.
+func (idp *IdentityProvider) logf(format string, v ...interface{}) {
+	if idp.Logger == nil {
+		logger.DefaultLogger.Printf(format, v...)
+		return
+	}
+	idp.Logger.Printf(format, v...)
 }
 
 func (idp *IdentityProvider) onError(w http.ResponseWriter, r *http.Request, status int, err error) {
@@ -1167,7 +1199,7 @@ func (req *IdpAuthnRequest) consume() error {
 		issuer = req.Request.Issuer.Value
 	}
 	key := authnRequestReplayKeyPrefix + issuer + " " + req.Request.ID
-	if err := req.IDP.ReplayCache.Consume(key, req.Request.IssueInstant.Add(req.IDP.maxIssueDelay())); err != nil {
+	if err := consumeUntil(req.IDP.ReplayCache, key, req.Request.IssueInstant.Add(req.IDP.maxIssueDelay()), req.IDP.now); err != nil {
 		return fmt.Errorf("authn request %q: %w", req.Request.ID, err)
 	}
 	return nil

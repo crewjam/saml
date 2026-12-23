@@ -115,7 +115,7 @@ func TestConsumeAssertionRequiresID(t *testing.T) {
 	sp := ServiceProvider{ReplayCache: cache}
 	a := validAssertion(TimeNow())
 	a.ID = ""
-	assert.Check(t, is.Error(sp.consumeAssertion(a), "assertion has no ID to check for replay"))
+	assert.Check(t, is.Error(sp.consumeAssertion(a, timeLimits{}.acceptableUntil(a)), "assertion has no ID to check for replay"))
 	assert.Check(t, is.Len(cache, 0))
 }
 

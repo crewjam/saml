@@ -150,8 +150,20 @@ func signElement(idp *saml.IdentityProvider, el *etree.Element) (*etree.Element,
 // IDs of different kinds cannot collide, as x/samlidp/idpslo does with
 // "LogoutRequest:" and "LogoutResponse:". AuthnRequests are recorded by
 // their bare ID.
+//
+// It also fails, with an error matching saml.ErrExpired, if expiresAt has
+// passed by Now once the message is recorded. The caller checked the
+// message against a time it read earlier, and the ReplayState may drop a
+// record once its expiry has passed: had expiresAt passed in between, a
+// replay of the message would not be found.
 func (c *Config) Consume(ctx context.Context, serviceProvider, id string, expiresAt time.Time) error {
-	return c.replayState.Consume(ctx, ReplayKey(serviceProvider, id), expiresAt)
+	if err := c.replayState.Consume(ctx, ReplayKey(serviceProvider, id), expiresAt); err != nil {
+		return err
+	}
+	if c.Now().After(expiresAt) {
+		return fmt.Errorf("expired at %s, before it could be recorded as used: %w", expiresAt.UTC().Format(time.RFC3339Nano), saml.ErrExpired)
+	}
+	return nil
 }
 
 // Now returns the current time in UTC, by the clock of WithClock, as

@@ -234,14 +234,21 @@ func internalServerError(w http.ResponseWriter, err error) {
 	http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 }
 
+// errStartAuthFlowAtACS is passed to OnError when HandleStartAuthFlow is
+// called for a request to the ACS URL.
+var errStartAuthFlowAtACS = errors.New("saml: cannot start the auth flow for a request to the ACS URL (don't wrap Middleware with RequireAccount)")
+
 // HandleStartAuthFlow is called to start the SAML authentication process.
 func (m *Middleware) HandleStartAuthFlow(w http.ResponseWriter, r *http.Request) {
 	// If we try to redirect when the original request is the ACS URL we'll
-	// end up in a loop. This is a programming error, so we panic here. In
-	// general this means a 500 to the user, which is preferable to a
-	// redirect loop.
+	// end up in a loop, so the request is refused. This must not panic: it
+	// is not only a programming error (wrapping Middleware with
+	// RequireAccount) that gets such a request here. r.URL.Path is the
+	// decoded path, and http.ServeMux routes by the escaped one, so a client
+	// can send "/saml%2Facs" past a Middleware mounted at "/saml/".
 	if r.URL.Path == m.ServiceProvider.AcsURL.Path {
-		panic("don't wrap Middleware with RequireAccount")
+		m.OnError(w, r, errStartAuthFlowAtACS)
+		return
 	}
 
 	var binding, bindingLocation string

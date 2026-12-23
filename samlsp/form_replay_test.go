@@ -303,7 +303,7 @@ func (failingFormStore) TakeForm(*http.Request, string) (*SavedForm, bool, error
 func TestFormReplayEmptyBody(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/frob", bytes.NewReader(nil))
 	req.Body = nil
-	form, err := readPostForm(req, 10)
+	body, err := readPostForm(req, 10)
 	assert.NilError(t, err)
-	assert.Check(t, is.Len(form, 0))
+	assert.Check(t, is.Equal("", body))
 }

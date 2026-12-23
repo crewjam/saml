@@ -121,6 +121,7 @@ func TestPeekUnverifiedIssuerRefused(t *testing.T) {
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	post := func(v url.Values) *http.Request { return postForm(spACSURL, v) }
 	huge := deflated(t, `<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol">`+strings.Repeat(" ", 2<<20)+`</samlp:LogoutRequest>`)
+	large := deflated(t, strings.Replace(logoutRequestXML, "<saml:NameID>", strings.Repeat(" ", 64<<10)+"<saml:NameID>", 1))
 	queryOnly := httptest.NewRequest(http.MethodPost, spACSURL+"?"+url.Values{"SAMLResponse": {b64(logoutRequestXML)}}.Encode(), nil)
 
 	for _, tt := range []struct {
@@ -139,6 +140,7 @@ func TestPeekUnverifiedIssuerRefused(t *testing.T) {
 		{"not a protocol message", post(url.Values{"SAMLResponse": {b64(`<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata"><Issuer xmlns="urn:oasis:names:tc:SAML:2.0:assertion">x</Issuer></md:EntityDescriptor>`)}}), false},
 		{"Redirect not deflated", redirectRequest("SAMLRequest", b64(logoutRequestXML)), false},
 		{"Redirect inflating too far", redirectRequest("SAMLRequest", huge), false},
+		{"Redirect inflating past 64 KiB", redirectRequest("SAMLRequest", large), false},
 		{"SOAP, not an Envelope", soapRequest(logoutRequestXML), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

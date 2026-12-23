@@ -202,9 +202,6 @@ func TestIDPCanProduceMetadata(t *testing.T) {
 									{Algorithm: "http://www.w3.org/2009/xmlenc11#aes256-gcm"},
 									{Algorithm: "http://www.w3.org/2009/xmlenc11#aes128-gcm"},
 									{Algorithm: "http://www.w3.org/2009/xmlenc11#aes192-gcm"},
-									{Algorithm: "http://www.w3.org/2001/04/xmlenc#aes128-cbc"},
-									{Algorithm: "http://www.w3.org/2001/04/xmlenc#aes192-cbc"},
-									{Algorithm: "http://www.w3.org/2001/04/xmlenc#aes256-cbc"},
 									{Algorithm: "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"},
 								},
 							},
@@ -1329,7 +1326,7 @@ func TestIDPRejectDecompressionBomb(t *testing.T) {
 		"SAMLRequest": {encoded},
 	}.Encode(), nil)
 	_, err = NewIdpAuthnRequest(&test.IDP, r)
-	assert.Error(t, err, "cannot decompress request: flate: uncompress limit exceeded (1048576 bytes)")
+	assert.Error(t, err, "cannot decompress request: flate: uncompress limit exceeded (65536 bytes)")
 }
 
 func TestIDPHTTPCanHandleSSORequest(t *testing.T) {

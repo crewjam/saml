@@ -130,7 +130,7 @@ func encryptedNameID(t *testing.T, nameID *etree.Element, cert interface{}) *etr
 	assert.NilError(t, err)
 
 	encrypter := xmlenc.OAEP()
-	encrypter.BlockCipher = xmlenc.AES128CBC
+	encrypter.BlockCipher = xmlenc.AES128GCM
 	encryptedData, err := encrypter.Encrypt(cert, plaintext, nil)
 	assert.NilError(t, err)
 	encryptedData.CreateAttr("Type", "http://www.w3.org/2001/04/xmlenc#Element")

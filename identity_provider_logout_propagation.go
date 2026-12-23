@@ -203,7 +203,7 @@ func (idp *IdentityProvider) StartLogout(w http.ResponseWriter, r *http.Request,
 			return s != nil && s.ID == session.ID
 		}, "")
 		if err != nil {
-			idp.Logger.Printf("failed to find the participants of the session to log out: %s", err)
+			idp.logf("failed to find the participants of the session to log out: %s", err)
 			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
@@ -354,7 +354,7 @@ func (idp *IdentityProvider) sealLogoutNameIDs(r *http.Request, state *logoutSta
 		}
 		encryptedID, err := idp.sealLogoutNameID(r, p)
 		if err != nil {
-			idp.Logger.Printf("cannot send logout request to %s: %s", p.ServiceProviderID, err)
+			idp.logf("cannot send logout request to %s: %s", p.ServiceProviderID, err)
 			state.Failed = append(state.Failed, p.ServiceProviderID)
 			continue
 		}
@@ -454,7 +454,7 @@ func (idp *IdentityProvider) continueLogout(w http.ResponseWriter, r *http.Reque
 func (idp *IdentityProvider) logoutParticipant(soapCtx context.Context, w http.ResponseWriter, r *http.Request, state *logoutState, pending pendingParticipant) bool {
 	participant, encryptedID, err := pending.participant()
 	if err != nil {
-		idp.Logger.Printf("cannot send logout request to %s: %s", participant.ServiceProviderID, err)
+		idp.logf("cannot send logout request to %s: %s", participant.ServiceProviderID, err)
 		state.Failed = append(state.Failed, participant.ServiceProviderID)
 		return false
 	}
@@ -463,7 +463,7 @@ func (idp *IdentityProvider) logoutParticipant(soapCtx context.Context, w http.R
 		err = unsealLogoutNameID(encryptedID, metadata)
 	}
 	if err != nil {
-		idp.Logger.Printf("cannot send logout request to %s: %s", participant.ServiceProviderID, err)
+		idp.logf("cannot send logout request to %s: %s", participant.ServiceProviderID, err)
 		state.Failed = append(state.Failed, participant.ServiceProviderID)
 		return false
 	}
@@ -478,11 +478,11 @@ func (idp *IdentityProvider) logoutParticipant(soapCtx context.Context, w http.R
 		return false
 	case errors.Is(err, ErrNoSOAPLogoutEndpoint):
 	default:
-		idp.Logger.Printf("back-channel logout of %s failed: %s", participant.ServiceProviderID, err)
+		idp.logf("back-channel logout of %s failed: %s", participant.ServiceProviderID, err)
 	}
 
 	if err := idp.sendLogoutRequest(w, r, state, participant, encryptedID, metadata); err != nil {
-		idp.Logger.Printf("cannot send logout request to %s: %s", participant.ServiceProviderID, err)
+		idp.logf("cannot send logout request to %s: %s", participant.ServiceProviderID, err)
 		state.Failed = append(state.Failed, participant.ServiceProviderID)
 		return false
 	}
@@ -763,7 +763,7 @@ func (idp *IdentityProvider) finishLogout(w http.ResponseWriter, r *http.Request
 			Now:         idp.now(),
 		}
 		if err := req.WriteLogoutResponse(w, makeLogoutResponseWithStatus(req, state.partial())); err != nil {
-			idp.Logger.Printf("failed to write logout response to %s: %s", in.ServiceProviderID, err)
+			idp.logf("failed to write logout response to %s: %s", in.ServiceProviderID, err)
 			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		}
 		return
@@ -774,7 +774,7 @@ func (idp *IdentityProvider) finishLogout(w http.ResponseWriter, r *http.Request
 		failed = append(append([]string(nil), failed...), fmt.Sprintf("%d other services", state.Dropped))
 	}
 	if len(failed) > 0 {
-		idp.Logger.Printf("single logout could not be confirmed by %s", strings.Join(failed, ", "))
+		idp.logf("single logout could not be confirmed by %s", strings.Join(failed, ", "))
 	}
 	if state.ReturnURL != "" {
 		http.Redirect(w, r, state.ReturnURL, http.StatusFound) //nolint:gosec // ReturnURL is set by the application in StartLogout and carried in the signed state, never taken from the request
@@ -786,13 +786,13 @@ func (idp *IdentityProvider) finishLogout(w http.ResponseWriter, r *http.Request
 	}
 	out := bytes.NewBuffer(nil)
 	if err := tmpl.Execute(out, IdpLogoutComplete{Failed: failed}); err != nil {
-		idp.Logger.Printf("failed to write logout page: %s", err)
+		idp.logf("failed to write logout page: %s", err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if _, err := io.Copy(w, out); err != nil {
-		idp.Logger.Printf("failed to write logout page: %s", err)
+		idp.logf("failed to write logout page: %s", err)
 	}
 }
 
@@ -830,18 +830,18 @@ func isLogoutResponseMessage(r *http.Request) bool {
 func (idp *IdentityProvider) serveLogoutResponse(w http.ResponseWriter, r *http.Request) {
 	state, err := idp.readLogoutState(r)
 	if err != nil {
-		idp.Logger.Printf("failed to handle logout response: %s", err)
+		idp.logf("failed to handle logout response: %s", err)
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
 	resp, err := idp.validateLogoutResponse(r, state)
 	if err != nil {
-		idp.Logger.Printf("failed to validate logout response: %s", err)
+		idp.logf("failed to validate logout response: %s", err)
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
 	if resp.Status.StatusCode.Value != StatusSuccess {
-		idp.Logger.Printf("logout response from %s has status %s", state.Current.ServiceProviderID, resp.Status.StatusCode.Value)
+		idp.logf("logout response from %s has status %s", state.Current.ServiceProviderID, resp.Status.StatusCode.Value)
 		state.Failed = append(state.Failed, state.Current.ServiceProviderID)
 	}
 	idp.continueLogout(w, r, state)
@@ -1030,6 +1030,13 @@ const logoutStateDeflatedPrefix = "z~"
 // about 4096 bytes, without telling the server.
 const maxLogoutStateCookieValue = 3800
 
+// logoutStateUncompressLimit caps the size of the JSON inflated from a
+// logout state. It is higher than flateUncompressLimit: the state of a
+// logout with a few hundred participants fits in the cookie and inflates
+// to more than that, and a state is inflated only once its signature, which
+// is the IdP's own, has been checked.
+const logoutStateUncompressLimit = 1024 * 1024 // 1 MiB
+
 // logoutStateSignaturePrefix is prepended to the encoded state before it is
 // signed, so that the signature cannot be mistaken for one over anything
 // else the IdP signs.
@@ -1130,6 +1137,11 @@ func (idp *IdentityProvider) logoutStateSigner() (crypto.Signer, error) {
 	return nil, errors.New("cannot sign: IdentityProvider.Key and IdentityProvider.Signer are both nil or invalid")
 }
 
+// logoutStateDeflateLevel is the level at which encodeLogoutState deflates
+// the logout state. Level 5 compresses it as well as flate.BestCompression
+// does, while searching chains of at most 32 earlier candidates, not 4096.
+const logoutStateDeflateLevel = 5
+
 // encodeLogoutState serializes state, encrypts it if LogoutStateKey is set,
 // and signs it with the IdP's key.
 func (idp *IdentityProvider) encodeLogoutState(state *logoutState) (string, error) {
@@ -1143,9 +1155,14 @@ func (idp *IdentityProvider) encodeLogoutState(state *logoutState) (string, erro
 	}
 	// The state is deflated: the participants' entity IDs and NameIDs (or
 	// the markup of their EncryptedIDs) repeat a lot, and browsers drop
-	// cookies over about 4 KB.
+	// cookies over about 4 KB, so the level is not flate.BestSpeed, which
+	// leaves room for fewer participants. Nor is it a higher one: the state
+	// holds text of the initiator's choice (the ID of its LogoutRequest),
+	// its size is only known, and checked, once it is deflated, and at the
+	// higher levels the match search for some text takes a thousand times
+	// as long as for ordinary text (see redirectDeflateLevel).
 	var compressed bytes.Buffer
-	fw, err := flate.NewWriter(&compressed, flate.BestCompression)
+	fw, err := flate.NewWriter(&compressed, logoutStateDeflateLevel)
 	if err != nil {
 		return "", err
 	}
@@ -1222,7 +1239,8 @@ func (idp *IdentityProvider) decodeLogoutState(value string) (*logoutState, erro
 	}
 	if deflated {
 		// A state written before the state was deflated has no prefix.
-		if payload, err = io.ReadAll(newSaferFlateReader(bytes.NewReader(payload))); err != nil {
+		inflated := &saferFlateReader{r: flate.NewReader(bytes.NewReader(payload)), limit: logoutStateUncompressLimit}
+		if payload, err = io.ReadAll(inflated); err != nil {
 			return nil, fmt.Errorf("malformed logout state: %w", err)
 		}
 	}
@@ -1294,7 +1312,7 @@ func (idp *IdentityProvider) setLogoutStateCookie(w http.ResponseWriter, r *http
 		dropped := state.Pending[len(state.Pending)-1]
 		state.Pending = state.Pending[:len(state.Pending)-1]
 		state.Dropped++
-		idp.Logger.Printf("cannot propagate logout to %s: too many session participants to track in the logout state cookie", dropped.ServiceProviderID)
+		idp.logf("cannot propagate logout to %s: too many session participants to track in the logout state cookie", dropped.ServiceProviderID)
 		if value, err = idp.encodeLogoutState(state); err != nil {
 			return err
 		}

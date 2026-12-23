@@ -266,13 +266,37 @@ func getDefaultSigningMethod(signer crypto.Signer) jwt.SigningMethod {
 	return jwt.SigningMethodRS256
 }
 
+// tokenAudience returns the audience of the session and tracked-request JWTs
+// of the default codecs: the entity ID of the service provider that opts
+// describes and that of the IdP it trusts. Without it, a Middleware accepts
+// the tokens of every Middleware that shares its URL and key, although that
+// one is another service provider or trusts another IdP.
+func tokenAudience(opts Options) string {
+	spEntityID := opts.EntityID
+	if spEntityID == "" {
+		spEntityID = opts.URL.ResolveReference(&url.URL{Path: pathOrDefault(opts.MetadataPath, "saml/metadata")}).String()
+	}
+	var idpEntityID string
+	if opts.IDPMetadata != nil {
+		idpEntityID = opts.IDPMetadata.EntityID
+	}
+	// Quoted, so that no two pairs of entity IDs give the same audience.
+	return fmt.Sprintf("%q %q", spEntityID, idpEntityID)
+}
+
 // DefaultSessionCodec returns the default SessionCodec for the provided options,
 // a JWTSessionCodec configured to issue signed tokens.
+//
+// The tokens are issued for, and accepted by, the service provider and IdP
+// that opts names (EntityID or the metadata URL, and the entity ID of
+// IDPMetadata), so a Middleware does not accept a session that another one
+// with the same URL and key issued for another IdP. The codec does not follow
+// changes made to the ServiceProvider of the Middleware afterwards.
 func DefaultSessionCodec(opts Options) JWTSessionCodec {
 	key := sessionKey(opts)
 	return JWTSessionCodec{
 		SigningMethod: getDefaultSigningMethod(key),
-		Audience:      opts.URL.String(),
+		Audience:      tokenAudience(opts),
 		Issuer:        opts.URL.String(),
 		MaxAge:        defaultSessionMaxAge,
 		Key:           key,
@@ -341,11 +365,13 @@ func trackedRequestMaxAge(opts Options) time.Duration {
 
 // DefaultTrackedRequestCodec returns a new TrackedRequestCodec for the provided
 // options, a JWTTrackedRequestCodec that uses a JWT to encode TrackedRequests.
+// Like those of DefaultSessionCodec, its tokens are for the service provider
+// and IdP that opts names.
 func DefaultTrackedRequestCodec(opts Options) JWTTrackedRequestCodec {
 	key := sessionKey(opts)
 	return JWTTrackedRequestCodec{
 		SigningMethod: getDefaultSigningMethod(key),
-		Audience:      opts.URL.String(),
+		Audience:      tokenAudience(opts),
 		Issuer:        opts.URL.String(),
 		MaxAge:        trackedRequestMaxAge(opts),
 		Key:           key,

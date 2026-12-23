@@ -562,14 +562,31 @@ func (s *Service) ParseResponse(ctx context.Context, r *http.Request, requestIDs
 		return nil, errors.New("slo: the logout response has no ID")
 	}
 	if sp.ReplayCache != nil {
-		if err := sp.ReplayCache.Consume(logoutResponseReplayPrefix+resp.ID, resp.IssueInstant.Add(timelimit.SPIssueDelay(sp))); err != nil {
+		expiresAt := resp.IssueInstant.Add(timelimit.SPIssueDelay(sp))
+		if err := sp.ReplayCache.Consume(logoutResponseReplayPrefix+resp.ID, expiresAt); err != nil {
 			return nil, fmt.Errorf("slo: logout response %q: %w", resp.ID, err)
+		}
+		// ParseLogoutResponse checked the IssueInstant against a time it
+		// read earlier, and the record of a response may be dropped once
+		// its expiry has passed: had it passed in between, a replay would
+		// not be found.
+		if now(sp).After(expiresAt) {
+			return nil, fmt.Errorf("slo: logout response %q expired at %s, before it could be recorded as used: %w", resp.ID, expiresAt.UTC().Format(time.RFC3339Nano), saml.ErrExpired)
 		}
 	}
 	if statusErr != nil {
 		return nil, statusErr
 	}
 	return resp, partialLogout(resp)
+}
+
+// now returns the current time by the clock of sp or, if it has none, from
+// saml.TimeNow, as package saml does.
+func now(sp *saml.ServiceProvider) time.Time {
+	if sp.Clock != nil {
+		return sp.Clock.Now().UTC()
+	}
+	return saml.TimeNow() //nolint:staticcheck // package saml's fallback when no Clock is set
 }
 
 // partialLogout returns an error matching ErrPartialLogout if resp, a

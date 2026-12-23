@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	is "gotest.tools/v3/assert/cmp"
 
 	"github.com/crewjam/saml"
+	"github.com/crewjam/saml/logger"
 )
 
 // fakeSignature is a ds:Signature element. Without SPMetadataCertificates a
@@ -181,11 +183,92 @@ func TestStoredLegacyServiceWithoutSignatureUnchanged(t *testing.T) {
 	assertRegisteredAfterRestart(t, test)
 }
 
-func TestPutServiceWithSPMetadataCertificatesStoresReadably(t *testing.T) {
-	test := NewServerTest(t)
-	test.Server.SPMetadataCertificates = []*x509.Certificate{test.SPCertificate}
+// registeredValues returns the values of md that decide whose requests the
+// IdP accepts, for whom it encrypts, and where it sends assertions.
+func registeredValues(md *saml.EntityDescriptor) []string {
+	rv := []string{md.EntityID}
+	for _, spsso := range md.SPSSODescriptors {
+		for _, kd := range spsso.KeyDescriptors {
+			rv = append(rv, "use="+kd.Use)
+		}
+	}
+	return append(rv, acsLocations(md)...)
+}
 
-	metadata := signedSPMetadata(t, test.SP)
-	assert.Check(t, is.Equal(http.StatusNoContent, putService(t, test, metadata)))
-	assertStoredAsReceived(t, test, metadata)
+func TestPutServiceWithSPMetadataCertificatesStoresSignedContent(t *testing.T) {
+	// Exclusive canonicalization leaves out the declaration of a namespace
+	// prefix that nothing uses, so the signature does not cover it, but
+	// encoding/xml reads it as one more attribute of that name and keeps
+	// the last. A restarted server parses the stored document again
+	// without checking its signature: the declaration must not be in it.
+	// (The metadata types that have their own UnmarshalXML now ignore
+	// qualified attributes, so for some of these cases the declaration would
+	// be harmless anyway; what is stored must still be only what was signed.)
+	testCases := []struct {
+		name         string
+		signed       string // in the signed metadata
+		notSigned    string // added after it
+		tamperedWith bool
+	}{
+		{name: "as signed"},
+		{
+			name:         "key use",
+			signed:       `<KeyDescriptor use="encryption"`,
+			notSigned:    ` xmlns:use="signing"`,
+			tamperedWith: true,
+		},
+		{
+			name:         "acs location",
+			signed:       `Location="https://sp.example.com/saml2/acs"`,
+			notSigned:    ` xmlns:Location="https://attacker.example.net/acs"`,
+			tamperedWith: true,
+		},
+		{
+			name:         "entity id",
+			signed:       `entityID="` + signedSPEntityID + `"`,
+			notSigned:    ` xmlns:entityID="https://attacker.example.net/metadata"`,
+			tamperedWith: true,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			test := NewServerTest(t)
+			test.Server.SPMetadataCertificates = []*x509.Certificate{test.SPCertificate}
+
+			original := signedSPMetadata(t, test.SP)
+			metadata := strings.ReplaceAll(original, tc.signed, tc.signed+tc.notSigned)
+			assert.Check(t, is.Equal(tc.tamperedWith, metadata != original))
+
+			signed, err := saml.VerifyMetadataSignature([]byte(original), test.Server.SPMetadataCertificates)
+			assert.NilError(t, err)
+			want, err := parseSPMetadata(signed)
+			assert.NilError(t, err)
+
+			assert.Assert(t, is.Equal(http.StatusNoContent, putService(t, test, metadata)))
+
+			var service Service
+			assert.NilError(t, test.Store.Get("/services/sp", &service))
+			assert.Check(t, is.Equal(string(signed), string(service.RawMetadata)))
+			assert.Check(t, is.DeepEqual(registeredValues(want), registeredValues(&service.Metadata)))
+
+			w := getService(t, test)
+			assert.Assert(t, is.Equal(http.StatusOK, w.Code))
+			assert.Check(t, is.Equal(string(signed), w.Body.String()))
+			assert.Check(t, is.Equal("application/samlmetadata+xml", w.Header().Get("Content-Type")))
+
+			restarted, err := New(Options{
+				Certificate:            test.Certificate,
+				Key:                    test.Key,
+				Logger:                 logger.DefaultLogger,
+				Store:                  &test.Store,
+				URL:                    url.URL{Scheme: "https", Host: "idp.example.com"},
+				SPMetadataCertificates: test.Server.SPMetadataCertificates,
+			})
+			assert.NilError(t, err)
+			assert.Assert(t, is.Len(restarted.serviceProviders, 1))
+			registered, ok := restarted.serviceProviders[signedSPEntityID]
+			assert.Assert(t, ok)
+			assert.Check(t, is.DeepEqual(registeredValues(want), registeredValues(registered)))
+		})
+	}
 }

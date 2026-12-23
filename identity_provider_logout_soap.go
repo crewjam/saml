@@ -39,7 +39,7 @@ func (idp *IdentityProvider) soapLogoutEndpoint(metadata *EntityDescriptor) *End
 				continue
 			}
 			if err := checkSOAPEndpoint(endpoint.Location, idp.AllowInsecureSOAPEndpoints); err != nil {
-				idp.Logger.Printf("ignoring the SOAP SingleLogoutService of %s: %s", metadata.EntityID, err)
+				idp.logf("ignoring the SOAP SingleLogoutService of %s: %s", metadata.EntityID, err)
 				continue
 			}
 			return &endpoint

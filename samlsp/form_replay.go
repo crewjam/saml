@@ -15,9 +15,9 @@ import (
 	dsig "github.com/russellhaering/goxmldsig"
 )
 
-// ErrFormTooLarge is returned by MemoryFormReplayStore.SaveForm when the body
-// of a POST request is larger than its MaxFormSize. The middleware passes it
-// to OnError, and does not start the auth flow.
+// ErrFormTooLarge is returned by MemoryFormReplayStore.SaveForm when the URI
+// and the body of a POST request are larger than its MaxFormSize. The
+// middleware passes it to OnError, and does not start the auth flow.
 var ErrFormTooLarge = errors.New("saml: form is too large to save for replay after login")
 
 // SavedForm is a form saved by a FormReplayStore.
@@ -72,8 +72,9 @@ var _ FormReplayStore = &MemoryFormReplayStore{}
 // The zero value is ready to use. A MemoryFormReplayStore must not be copied
 // after first use.
 type MemoryFormReplayStore struct {
-	// MaxFormSize is the largest form body, in bytes, that is saved. A larger
-	// form makes SaveForm return ErrFormTooLarge. If zero,
+	// MaxFormSize is the largest form, in bytes, that is saved: the URI of
+	// the request and its url-encoded body, which is what the store keeps of
+	// it. A larger form makes SaveForm return ErrFormTooLarge. If zero,
 	// DefaultFormReplayMaxFormSize is used.
 	MaxFormSize int64
 
@@ -100,8 +101,13 @@ type MemoryFormReplayStore struct {
 	forms map[string]memoryFormEntry
 }
 
+// memoryFormEntry is a saved form. The form is kept url-encoded, as the bytes
+// that MaxFormSize counts, and is parsed again by TakeForm: as url.Values
+// every field costs a map entry and a slice, however short it is, so a form
+// of many short fields would hold many times its size.
 type memoryFormEntry struct {
-	form    SavedForm
+	uri     string
+	body    string
 	expires time.Time
 }
 
@@ -136,7 +142,12 @@ func (s *MemoryFormReplayStore) SaveForm(r *http.Request, index string) (bool, e
 		return false, nil
 	}
 
-	form, err := readPostForm(r, s.maxFormSize())
+	uri := r.URL.String()
+	maxBodySize := s.maxFormSize() - int64(len(uri))
+	if maxBodySize < 0 {
+		return false, ErrFormTooLarge
+	}
+	body, err := readPostForm(r, maxBodySize)
 	if err != nil {
 		return false, err
 	}
@@ -158,7 +169,8 @@ func (s *MemoryFormReplayStore) SaveForm(r *http.Request, index string) (bool, e
 		}
 	}
 	s.forms[index] = memoryFormEntry{
-		form:    SavedForm{URI: r.URL.String(), Form: form},
+		uri:     uri,
+		body:    body,
 		expires: now.Add(s.maxAge()),
 	}
 	return true, nil
@@ -176,30 +188,39 @@ func (s *MemoryFormReplayStore) TakeForm(_ *http.Request, index string) (*SavedF
 	if !clockNow(s.Clock).Before(entry.expires) {
 		return nil, false, nil
 	}
-	return &entry.form, true, nil
+	form, err := url.ParseQuery(entry.body)
+	if err != nil {
+		return nil, false, err
+	}
+	return &SavedForm{URI: entry.uri, Form: form}, true, nil
 }
 
-// readPostForm returns the fields of the url-encoded body of r, or
-// ErrFormTooLarge if the body is longer than maxSize bytes.
-func readPostForm(r *http.Request, maxSize int64) (url.Values, error) {
+// readPostForm returns the url-encoded body of r, having checked that it
+// parses, or ErrFormTooLarge if the body is longer than maxSize bytes.
+func readPostForm(r *http.Request, maxSize int64) (string, error) {
 	if r.PostForm != nil {
 		// The application has parsed the body already.
-		if int64(len(r.PostForm.Encode())) > maxSize {
-			return nil, ErrFormTooLarge
+		body := r.PostForm.Encode()
+		if int64(len(body)) > maxSize {
+			return "", ErrFormTooLarge
 		}
-		return r.PostForm, nil
+		return body, nil
 	}
 	if r.Body == nil {
-		return url.Values{}, nil
+		return "", nil
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxSize+1))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if int64(len(body)) > maxSize {
-		return nil, ErrFormTooLarge
+		return "", ErrFormTooLarge
 	}
-	return url.ParseQuery(string(body))
+	encoded := string(body)
+	if _, err := url.ParseQuery(encoded); err != nil {
+		return "", err
+	}
+	return encoded, nil
 }
 
 // isSameOriginRequest reports whether the browser says that r comes from a

@@ -468,11 +468,14 @@ type ServiceProvider struct {
 	// XML signatures, ErrInvalidSignature). If false, SHA-1 is accepted.
 	RejectSHA1Signatures bool
 
-	// ReplayCache, if set, records the ID of the assertion each accepted
-	// response is accepted for, and refuses a response whose assertion it
-	// has already recorded. Without it, a captured assertion is accepted
-	// again until it expires, and an IdP-initiated one has no request ID to
-	// tie it to a single use. If nil, assertions are not checked for replay.
+	// ReplayCache, if set, records the ID of every valid assertion of each
+	// accepted response, not only of the one returned, and refuses a
+	// response with an assertion it has already recorded. A response with
+	// an assertion that is not valid yet, which could be presented again
+	// once it is, is refused too. Without it, a captured assertion is
+	// accepted again until it expires, and an IdP-initiated one has no
+	// request ID to tie it to a single use. If nil, assertions are not
+	// checked for replay.
 	//
 	// It also records the ID of each LogoutRequest that ValidateLogoutRequest
 	// (and the other LogoutRequest validation methods) accept, and refuses a
@@ -2049,8 +2052,23 @@ func (sp *ServiceProvider) parseReceivedResponse(responseEl, receivedEl *etree.E
 	// contain only one assertion. This is less that fully correct, but we didn't realize that there could be more
 	// than one assertion at the time of establishing the public interface of ParseXMLResponse(), so for compatibility
 	// we return the first one.
-	if err := sp.consumeAssertion(&assertions[0]); err != nil {
-		return nil, err
+	//
+	// Each of the others would be accepted too, in a Response of its own or
+	// in this one once those before it have expired, so all of them are
+	// recorded as used (saml-profiles §4.1.4.5: "bearer assertions are not
+	// replayed"). One that is not valid yet is not among them and would be
+	// accepted once it is, so a Response that has one is refused.
+	if sp.ReplayCache != nil {
+		for _, err := range errs {
+			if errors.Is(err, ErrNotYetValid) {
+				return nil, err
+			}
+		}
+	}
+	for i := range assertions {
+		if err := sp.consumeAssertion(&assertions[i], sp.limits().acceptableUntil(&assertions[i])); err != nil {
+			return nil, err
+		}
 	}
 	return &assertions[0], nil
 }
@@ -2209,8 +2227,14 @@ func decryptWithKey(decryptionKey interface{}, encryptedEl, encryptedKeyEl, encr
 	// hand them the EncryptedData without one, now that the key is known.
 	if encryptedDataEl.FindElement("./KeyInfo/EncryptedKey") != nil {
 		encryptedDataEl = encryptedDataEl.Copy()
-		for _, el := range encryptedDataEl.FindElements("./KeyInfo/EncryptedKey") {
-			el.Parent().RemoveChild(el)
+		// In one pass: RemoveChild moves and re-indexes every later child,
+		// and the number of EncryptedKeys is not bounded.
+		for _, keyInfoEl := range encryptedDataEl.FindElements("./KeyInfo") {
+			keyInfoEl.Child = slices.DeleteFunc(keyInfoEl.Child, func(child etree.Token) bool {
+				el, ok := child.(*etree.Element)
+				return ok && el.Tag == "EncryptedKey"
+			})
+			keyInfoEl.ReindexChildren()
 		}
 	}
 	plaintext, err = xmlenc.Decrypt(key, encryptedDataEl)
@@ -2737,16 +2761,38 @@ func earliest(a, b time.Time) time.Time {
 }
 
 // consumeAssertion records assertion in the ReplayCache, if one is set,
-// refusing it if it was recorded before.
-func (sp *ServiceProvider) consumeAssertion(assertion *Assertion) error {
+// refusing it if it was recorded before. until is the moment after which the
+// checks the assertion has passed refuse it.
+func (sp *ServiceProvider) consumeAssertion(assertion *Assertion, until time.Time) error {
 	if sp.ReplayCache == nil {
 		return nil
 	}
 	if assertion.ID == "" {
 		return classify(errors.New("assertion has no ID to check for replay"), ErrMissingElement)
 	}
-	if err := sp.ReplayCache.Consume(assertion.ID, sp.limits().acceptableUntil(assertion)); err != nil {
+	if err := consumeUntil(sp.ReplayCache, assertion.ID, until, sp.now); err != nil {
 		return fmt.Errorf("assertion %q: %w", assertion.ID, err)
+	}
+	return nil
+}
+
+// consumeUntil records key in cache until expiresAt, the moment after which
+// the message it identifies is no longer accepted, and then refuses the
+// message, with an error matching ErrExpired, if expiresAt has passed by
+// now. The message was checked against a time read earlier, before it was
+// parsed and verified, and the cache judges its records by a later one: had
+// expiresAt passed in between, the cache could have dropped the record of an
+// earlier use and found no replay, although an assertion is to be accepted
+// only once for as long as it is valid (saml-profiles §4.1.4.5). The clock
+// is read after Consume, since a record may be dropped only after expiresAt:
+// if that has not passed by then, the record of an earlier use was still
+// held when the cache answered.
+func consumeUntil(cache AssertionReplayCache, key string, expiresAt time.Time, now func() time.Time) error {
+	if err := cache.Consume(key, expiresAt); err != nil {
+		return err
+	}
+	if now().After(expiresAt) {
+		return classify(fmt.Errorf("expired at %s, before it could be recorded as used", expiresAt), ErrExpired)
 	}
 	return nil
 }
@@ -2770,14 +2816,15 @@ func (l timeLimits) logoutRequestAcceptableUntil(req *LogoutRequest) time.Time {
 
 // consumeLogoutRequest records the ID of req in cache, if cache is not nil,
 // refusing req if it was recorded before. req must already be validated.
-func consumeLogoutRequest(cache AssertionReplayCache, req *LogoutRequest, l timeLimits) error {
+// now is the clock of the provider that received req.
+func consumeLogoutRequest(cache AssertionReplayCache, req *LogoutRequest, l timeLimits, now func() time.Time) error {
 	if cache == nil {
 		return nil
 	}
 	if req.ID == "" {
 		return classify(errors.New("logout request has no ID to check for replay"), ErrMissingElement)
 	}
-	if err := cache.Consume(logoutRequestReplayKeyPrefix+req.ID, l.logoutRequestAcceptableUntil(req)); err != nil {
+	if err := consumeUntil(cache, logoutRequestReplayKeyPrefix+req.ID, l.logoutRequestAcceptableUntil(req), now); err != nil {
 		return fmt.Errorf("logout request %q: %w", req.ID, err)
 	}
 	return nil
@@ -3344,7 +3391,7 @@ func (sp *ServiceProvider) RedirectLogoutRequestURL(req *LogoutRequest, relaySta
 func (r *LogoutRequest) Redirect(relayState string) *url.URL {
 	w := &bytes.Buffer{}
 	w1 := base64.NewEncoder(base64.StdEncoding, w)
-	w2, _ := flate.NewWriter(w1, 9)
+	w2, _ := flate.NewWriter(w1, redirectDeflateLevel)
 	doc := etree.NewDocument()
 	unsigned := *r
 	unsigned.Signature = nil
@@ -3525,7 +3572,7 @@ func (sp *ServiceProvider) RedirectLogoutResponseURL(resp *LogoutResponse, relay
 func (r *LogoutResponse) Redirect(relayState string) *url.URL {
 	w := &bytes.Buffer{}
 	w1 := base64.NewEncoder(base64.StdEncoding, w)
-	w2, _ := flate.NewWriter(w1, 9)
+	w2, _ := flate.NewWriter(w1, redirectDeflateLevel)
 	doc := etree.NewDocument()
 	unsigned := *r
 	unsigned.Signature = nil
@@ -4027,7 +4074,7 @@ func (sp *ServiceProvider) unmarshalAndValidateLogoutRequest(root *etree.Element
 		retErr.PrivateErr = err
 		return nil, retErr
 	}
-	if err := consumeLogoutRequest(sp.ReplayCache, &req, sp.limits()); err != nil {
+	if err := consumeLogoutRequest(sp.ReplayCache, &req, sp.limits(), sp.now); err != nil {
 		retErr.PrivateErr = err
 		return nil, retErr
 	}

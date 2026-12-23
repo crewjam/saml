@@ -350,7 +350,7 @@ func TestMiddlewareRequireAccountExpiredCreds(t *testing.T) {
 	golden.Assert(t, strings.Replace(string(decodedRequest), `IssueInstant="2115-12-01T01:31:21Z"`, `IssueInstant="2015-12-01T01:57:09.123Z"`, 1), "expected_authn_request_secure.xml")
 }
 
-func TestMiddlewareRequireAccountPanicOnRequestToACS(t *testing.T) {
+func TestMiddlewareRequireAccountRefusesRequestToACS(t *testing.T) {
 	test := NewMiddlewareTest(t)
 	handler := test.Middleware.RequireAccount(
 		http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
@@ -360,7 +360,10 @@ func TestMiddlewareRequireAccountPanicOnRequestToACS(t *testing.T) {
 	req, _ := http.NewRequest("POST", "https://15661444.ngrok.io/saml2/acs", nil)
 	resp := httptest.NewRecorder()
 
-	assert.Check(t, is.Panics(func() { handler.ServeHTTP(resp, req) }))
+	handler.ServeHTTP(resp, req)
+	assert.Check(t, is.Equal(http.StatusForbidden, resp.Code))
+	assert.Check(t, is.Len(resp.Header()["Set-Cookie"], 0))
+	assert.Check(t, is.Equal("", resp.Header().Get("Location")))
 }
 
 func TestMiddlewareRequireAttribute(t *testing.T) {

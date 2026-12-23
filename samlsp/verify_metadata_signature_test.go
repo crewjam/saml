@@ -185,6 +185,48 @@ func TestParseSignedMetadata(t *testing.T) {
 	})
 }
 
+// The metadata schema allows attributes of other namespaces on an
+// EntityDescriptor (saml-metadata-2.0-os §2.3.2). One named entityID is not
+// the entityID: a member of a federation must not be taken for another
+// member. Canonicalization puts the qualified attribute last, so it is the
+// one encoding/xml would read.
+func TestParseSignedMetadataIgnoresQualifiedEntityID(t *testing.T) {
+	signer := testMetadataSigner(t)
+	certs := []*x509.Certificate{signer.cert}
+	const qualified = ` xmlns:x="urn:example:extension" x:entityID="https://idp2.example.org/idp"`
+
+	t.Run("aggregate", func(t *testing.T) {
+		aggregate := strings.Replace(signedTestAggregate,
+			`<EntityDescriptor entityID="https://idp1.example.org/idp">`,
+			`<EntityDescriptor entityID="https://idp1.example.org/idp"`+qualified+`>`, 1)
+		assert.Assert(t, aggregate != signedTestAggregate)
+		buf := signer.sign(t, aggregate, nil)
+
+		md, err := ParseSignedMetadataByEntityID(buf, "https://idp2.example.org/idp", certs)
+		assert.NilError(t, err)
+		assert.Check(t, is.Equal(md.IDPSSODescriptors[0].SingleSignOnServices[0].Location, "https://idp2.example.org/sso"))
+
+		md, err = ParseSignedMetadataByEntityID(buf, "https://idp1.example.org/idp", certs)
+		assert.NilError(t, err)
+		assert.Check(t, is.Equal(md.IDPSSODescriptors[0].SingleSignOnServices[0].Location, "https://idp1.example.org/sso"))
+	})
+
+	t.Run("single entity", func(t *testing.T) {
+		entity := strings.Replace(signedTestEntity,
+			` entityID="https://idp.example.org/idp">`,
+			` entityID="https://idp.example.org/idp"`+qualified+`>`, 1)
+		assert.Assert(t, entity != signedTestEntity)
+		buf := signer.sign(t, entity, nil)
+
+		_, err := ParseSignedMetadataByEntityID(buf, "https://idp2.example.org/idp", certs)
+		assert.Check(t, is.Error(err, `no entity found with entityID "https://idp2.example.org/idp"`))
+
+		md, err := ParseSignedMetadataByEntityID(buf, "https://idp.example.org/idp", certs)
+		assert.NilError(t, err)
+		assert.Check(t, is.Equal(md.EntityID, "https://idp.example.org/idp"))
+	})
+}
+
 func TestFetchSignedMetadata(t *testing.T) {
 	signer := testMetadataSigner(t)
 	certs := []*x509.Certificate{signer.cert}

@@ -309,8 +309,11 @@ func (sp *ServiceProvider) parseAttributeQueryResponse(soapResponseXML []byte, q
 		return nil, errors.New("the Response is not signed and has no Assertion")
 	}
 
+	// validateAttributeQueryAssertion applies the issue deadline to every
+	// assertion, but not the bearer and session deadlines of
+	// acceptableUntil, so that is how long each is recorded.
 	for i := range assertions {
-		if err := sp.consumeAssertion(&assertions[i]); err != nil {
+		if err := sp.consumeAssertion(&assertions[i], sp.limits().issueDeadline(&assertions[i])); err != nil {
 			return nil, err
 		}
 	}

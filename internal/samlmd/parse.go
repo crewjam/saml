@@ -258,7 +258,12 @@ var defaultHTTPClient = safehttp.Client(2*time.Minute, nil)
 // httpClient is nil, a client with a two-minute timeout that connects only
 // to public addresses is used. If accept is not empty, it is sent as the
 // Accept header.
-func Fetch(ctx context.Context, httpClient *http.Client, metadataURL url.URL, limit int64, accept string) ([]byte, error) {
+//
+// Unless signed reports that the caller checks a signature on the metadata,
+// a redirect from an https metadataURL to a URL that is not https is not
+// followed, whatever the redirect policy of httpClient: it would let anyone
+// on the network path supply the metadata.
+func Fetch(ctx context.Context, httpClient *http.Client, metadataURL url.URL, limit int64, accept string, signed bool) ([]byte, error) {
 	if httpClient == nil {
 		httpClient = defaultHTTPClient
 	}
@@ -267,6 +272,11 @@ func Fetch(ctx context.Context, httpClient *http.Client, metadataURL url.URL, li
 		return nil, err
 	}
 	req = req.WithContext(ctx)
+	// The scheme of req.URL is the one the request is made with: parsing
+	// lower-cased it, which metadataURL.Scheme need not be.
+	if !signed && req.URL.Scheme == "https" {
+		httpClient = httpsRedirectsOnly(httpClient)
+	}
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
@@ -294,4 +304,24 @@ func Fetch(ctx context.Context, httpClient *http.Client, metadataURL url.URL, li
 		return nil, &TooLargeError{Limit: limit}
 	}
 	return data, nil
+}
+
+// httpsRedirectsOnly returns a copy of c whose redirect policy also refuses
+// to follow a redirect to a URL that is not https.
+func httpsRedirectsOnly(c *http.Client) *http.Client {
+	httpsOnly := *c
+	next := c.CheckRedirect
+	httpsOnly.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" {
+			return fmt.Errorf("refusing to follow a redirect to %q: not an https URL, and the metadata's signature is not checked", req.URL.Redacted())
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &httpsOnly
 }

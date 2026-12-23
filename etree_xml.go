@@ -6,6 +6,8 @@ import (
 
 	"github.com/beevik/etree"
 	dsig "github.com/russellhaering/goxmldsig"
+
+	"github.com/crewjam/saml/internal/xmlroundtrip"
 )
 
 // xmlNamespaceURI is the namespace bound to the reserved "xml" prefix.
@@ -111,6 +113,18 @@ func namespaceDeclaration(prefix, uri string) xml.Attr {
 	return xml.Attr{Name: xml.Name{Local: xmlnsAttrName(prefix)}, Value: uri}
 }
 
+// maxEtreeElementAttributes is the largest number of attributes, namespace
+// declarations included, decodeEtreeElement accepts on an element. Elements
+// of SAML messages and metadata have about a dozen.
+//
+// decodeEtreeElement reads elements of messages nobody has authenticated
+// yet, such as the samlp:Extensions of an AuthnRequest, and what an element
+// costs it grows with the square of the number of its attributes: etree
+// compares each attribute's name with those the element already has.
+const maxEtreeElementAttributes = 128
+
+var errTooManyAttributes = fmt.Errorf("xml: more than %d attributes on an element", maxEtreeElementAttributes)
+
 // UnmarshalXML implements xml.Unmarshaler.
 func (s *etreeElementXML) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	el, err := decodeEtreeElement(d, start, nil)
@@ -130,7 +144,15 @@ func (s *etreeElementXML) UnmarshalXML(d *xml.Decoder, start xml.StartElement) e
 // as xmlns:ds on an EntityDescriptor, cannot be recovered that way; it gets
 // the prefix "ds" for XML Signature, or a generated one otherwise, and a
 // declaration on the element.
+//
+// An element with more than maxEtreeElementAttributes attributes, or with
+// more than xmlroundtrip.MaxNamespacesInScope namespaces in scope once the
+// generated declarations are counted, is refused.
 func decodeEtreeElement(d *xml.Decoder, start xml.StartElement, scope map[string]string) (*etree.Element, error) {
+	if len(start.Attr) > maxEtreeElementAttributes {
+		return nil, errTooManyAttributes
+	}
+
 	inScope := make(map[string]string, len(scope)+2)
 	for prefix, uri := range scope {
 		inScope[prefix] = uri
@@ -145,6 +167,7 @@ func decodeEtreeElement(d *xml.Decoder, start xml.StartElement, scope map[string
 	}
 
 	var extraDecls []xml.Attr
+	generated := 0 // the next generated prefix to try
 	prefixFor := func(uri string, allowDefault bool) string {
 		if uri == "" {
 			return ""
@@ -166,9 +189,10 @@ func decodeEtreeElement(d *xml.Decoder, start xml.StartElement, scope map[string
 		if _, taken := inScope["ds"]; uri == dsig.Namespace && !taken {
 			prefix = "ds"
 		}
-		for i := 0; prefix == ""; i++ {
-			if _, taken := inScope[fmt.Sprintf("ns%d", i)]; !taken {
-				prefix = fmt.Sprintf("ns%d", i)
+		for ; prefix == ""; generated++ {
+			candidate := fmt.Sprintf("ns%d", generated)
+			if _, taken := inScope[candidate]; !taken {
+				prefix = candidate
 			}
 		}
 		inScope[prefix] = uri
@@ -186,6 +210,13 @@ func decodeEtreeElement(d *xml.Decoder, start xml.StartElement, scope map[string
 	}
 	for _, decl := range extraDecls {
 		el.CreateAttr(decl.Name.Local, decl.Value)
+	}
+	// xmlroundtrip.Validate counts the declarations in the document, not
+	// the generated ones, which an attribute with an undeclared prefix
+	// also gets. The scope is searched for every name and copied for every
+	// child.
+	if len(inScope) > xmlroundtrip.MaxNamespacesInScope {
+		return nil, xmlroundtrip.ErrTooManyNamespaces
 	}
 
 	for {

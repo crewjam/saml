@@ -118,7 +118,7 @@ func (sp *ServiceProvider) parseSOAPLogoutRequest(soapRequestXML []byte) (*Logou
 	if err := sp.validateLogoutRequestFields(&req); err != nil {
 		return nil, err
 	}
-	if err := consumeLogoutRequest(sp.ReplayCache, &req, sp.limits()); err != nil {
+	if err := consumeLogoutRequest(sp.ReplayCache, &req, sp.limits(), sp.now); err != nil {
 		return nil, err
 	}
 	return &req, nil

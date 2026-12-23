@@ -76,8 +76,14 @@ type Options struct {
 	// obtained from a source you trust. The root element of the metadata
 	// must then carry a valid enveloped signature made with one of them,
 	// and only the content the signature covers is stored; unsigned
-	// metadata, or metadata whose signature does not verify, is refused
-	// with 400 Bad Request. See saml.VerifyMetadataSignature.
+	// metadata, metadata whose signature does not verify, or metadata whose
+	// validUntil has passed, is refused with 400 Bad Request. See
+	// saml.VerifyMetadataSignature.
+	//
+	// Each certificate is trusted for every entity ID. What keeps one
+	// service provider from replacing the metadata of another is that
+	// metadata whose entity ID a service with another :id has is refused
+	// with 409 Conflict.
 	//
 	// If empty (the default), service provider metadata is accepted
 	// without checking any signature it carries.

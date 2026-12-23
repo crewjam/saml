@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
+	"github.com/crewjam/saml/internal/samlmd"
 	"github.com/crewjam/saml/internal/xmlroundtrip"
 
 	"github.com/crewjam/saml"
@@ -42,20 +44,11 @@ var MaxServiceMetadataSize int64 = 10 << 20
 // or an EntitiesDescriptor holding exactly one entity with an
 // SPSSODescriptor. With several, it cannot tell which one is meant.
 func getSPMetadata(r io.Reader) (*saml.EntityDescriptor, error) {
-	return getVerifiedSPMetadata(r, nil)
-}
-
-// getVerifiedSPMetadata is getSPMetadata, except that when certs is not
-// empty the root element of the metadata must carry a valid enveloped XML
-// signature made with one of certs, and only the content the signature
-// covers is parsed (see saml.VerifyMetadataSignature). Unsigned metadata is
-// then refused.
-func getVerifiedSPMetadata(r io.Reader, certs []*x509.Certificate) (*saml.EntityDescriptor, error) {
 	data, err := readSPMetadata(r)
 	if err != nil {
 		return nil, err
 	}
-	return verifiedSPMetadata(data, certs)
+	return parseSPMetadata(data)
 }
 
 // readSPMetadata reads a metadata document from r, at most
@@ -72,16 +65,38 @@ func readSPMetadata(r io.Reader) ([]byte, error) {
 	return data, nil
 }
 
-// verifiedSPMetadata parses the metadata document data as
-// getVerifiedSPMetadata does.
-func verifiedSPMetadata(data []byte, certs []*x509.Certificate) (*saml.EntityDescriptor, error) {
-	if len(certs) > 0 {
-		var err error
-		if data, err = saml.VerifyMetadataSignature(data, certs); err != nil {
-			return nil, err
+// verifiedSPMetadata parses the metadata document data as getSPMetadata
+// does, except that when certs is not empty the root element of the metadata
+// must carry a valid enveloped XML signature made with one of certs, and only
+// the content the signature covers is parsed (see
+// saml.VerifyMetadataSignature). Unsigned metadata is then refused, and so is
+// metadata whose validUntil, or that of its SPSSODescriptor or of an
+// EntitiesDescriptor around it, has passed at now: the signature of an old
+// copy still verifies, and it must not replace the current metadata.
+//
+// It also returns the document it parsed: data, or, when certs is not empty,
+// the content of data that the signature covers. That document, not data, is
+// the one to keep: data can hold more than was verified.
+func verifiedSPMetadata(data []byte, certs []*x509.Certificate, now time.Time) (*saml.EntityDescriptor, []byte, error) {
+	if len(certs) == 0 {
+		metadata, err := parseSPMetadata(data)
+		if err != nil {
+			return nil, nil, err
 		}
+		return metadata, data, nil
 	}
-	return parseSPMetadata(data)
+	signed, err := saml.VerifyMetadataSignature(data, certs)
+	if err != nil {
+		return nil, nil, err
+	}
+	metadata, err := parseSPMetadata(signed)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := samlmd.Expired(metadata, samlmd.SPRoles, now); err != nil {
+		return nil, nil, err
+	}
+	return metadata, signed, nil
 }
 
 // parseSPMetadata parses the metadata document data as getSPMetadata does,
@@ -96,8 +111,9 @@ func parseSPMetadata(data []byte) (*saml.EntityDescriptor, error) {
 		if err.Error() != "expected element type <EntityDescriptor> but have <EntitiesDescriptor>" {
 			return nil, err
 		}
-		entities := &saml.EntitiesDescriptor{}
-		if err := xml.Unmarshal(data, entities); err != nil {
+		// Each entity inherits the validUntil of the aggregates around it.
+		entities, err := samlmd.Entities(data)
+		if err != nil {
 			return nil, err
 		}
 		sps := spEntities(entities)
@@ -113,17 +129,13 @@ func parseSPMetadata(data []byte) (*saml.EntityDescriptor, error) {
 	return spMetadata, nil
 }
 
-// spEntities returns the entities with an SPSSODescriptor in entities and
-// in any EntitiesDescriptor nested in it.
-func spEntities(entities *saml.EntitiesDescriptor) []*saml.EntityDescriptor {
+// spEntities returns the entities that have an SPSSODescriptor.
+func spEntities(entities []*saml.EntityDescriptor) []*saml.EntityDescriptor {
 	var rv []*saml.EntityDescriptor
-	for i := range entities.EntityDescriptors {
-		if len(entities.EntityDescriptors[i].SPSSODescriptors) > 0 {
-			rv = append(rv, &entities.EntityDescriptors[i])
+	for _, entity := range entities {
+		if len(entity.SPSSODescriptors) > 0 {
+			rv = append(rv, entity)
 		}
-	}
-	for i := range entities.EntitiesDescriptors {
-		rv = append(rv, spEntities(&entities.EntitiesDescriptors[i])...)
 	}
 	return rv
 }

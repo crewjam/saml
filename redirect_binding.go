@@ -311,12 +311,22 @@ func (sp *ServiceProvider) readRedirectBindingMessage(rawQuery, messageParam str
 	return root, nil
 }
 
+// redirectDeflateLevel is the level at which HTTP-Redirect binding messages
+// are deflated. A message repeats text that the peer chose, such as the
+// Location of an endpoint in its metadata (as Destination) or the ID of its
+// request (as InResponseTo). The higher levels search, at each byte, a chain
+// of earlier candidates for a match, which for some text takes a thousand
+// times as long as for ordinary text of the same length. flate.BestSpeed
+// looks at one candidate, in every Go release that go.mod allows, and makes
+// a message a few percent longer.
+const redirectDeflateLevel = flate.BestSpeed
+
 // deflateAndEncode serializes el, deflates it and base64 encodes the result,
 // as the HTTP-Redirect binding requires.
 func deflateAndEncode(el *etree.Element) (string, error) {
 	var rv strings.Builder
 	base64Writer := base64.NewEncoder(base64.StdEncoding, &rv)
-	compressedWriter, err := flate.NewWriter(base64Writer, 9)
+	compressedWriter, err := flate.NewWriter(base64Writer, redirectDeflateLevel)
 	if err != nil {
 		return "", err
 	}

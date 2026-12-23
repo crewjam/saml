@@ -15,7 +15,7 @@ import (
 // and ParseRedirectResponse will return. It matches the limit the saml package
 // applies to the HTTP-Redirect binding, so a test helper never inflates more
 // than the library would accept.
-const MaxDecompressedSize = 1024 * 1024
+const MaxDecompressedSize = 64 * 1024
 
 // ErrTooLarge is returned when a decompressed message exceeds
 // MaxDecompressedSize.

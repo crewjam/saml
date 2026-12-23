@@ -97,7 +97,7 @@ func (m *EntitiesDescriptor) UnmarshalXML(d *xml.Decoder, start xml.StartElement
 	}{
 		Alias: (*Alias)(m),
 	}
-	if err := d.DecodeElement(aux, &start); err != nil {
+	if err := d.DecodeElement(aux, unqualifiedAttributes(start)); err != nil {
 		return err
 	}
 	m.Signature = (*etree.Element)(aux.Signature)
@@ -264,7 +264,7 @@ func (m *EntityDescriptor) UnmarshalXML(d *xml.Decoder, start xml.StartElement) 
 	}{
 		Alias: (*Alias)(m),
 	}
-	if err := d.DecodeElement(aux, &start); err != nil {
+	if err := d.DecodeElement(aux, unqualifiedAttributes(start)); err != nil {
 		return err
 	}
 	m.Signature = (*etree.Element)(aux.Signature)
@@ -649,7 +649,7 @@ func (m *Endpoint) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	}{
 		Alias: (*Alias)(m),
 	}
-	if err := d.DecodeElement(aux, &start); err != nil {
+	if err := d.DecodeElement(aux, unqualifiedAttributes(start)); err != nil {
 		return err
 	}
 
@@ -695,7 +695,7 @@ func (m *IndexedEndpoint) UnmarshalXML(d *xml.Decoder, start xml.StartElement) e
 	}{
 		Alias: (*Alias)(m),
 	}
-	if err := d.DecodeElement(aux, &start); err != nil {
+	if err := d.DecodeElement(aux, unqualifiedAttributes(start)); err != nil {
 		return err
 	}
 
@@ -808,7 +808,7 @@ func (m *IDPSSODescriptor) UnmarshalXML(d *xml.Decoder, start xml.StartElement) 
 	}{
 		Alias: (*Alias)(m),
 	}
-	if err := d.DecodeElement(aux, &start); err != nil {
+	if err := d.DecodeElement(aux, unqualifiedAttributes(start)); err != nil {
 		return err
 	}
 	m.XMLName = aux.XMLName
@@ -870,7 +870,7 @@ func (m *SPSSODescriptor) UnmarshalXML(d *xml.Decoder, start xml.StartElement) e
 	}{
 		Alias: (*Alias)(m),
 	}
-	if err := d.DecodeElement(aux, &start); err != nil {
+	if err := d.DecodeElement(aux, unqualifiedAttributes(start)); err != nil {
 		return err
 	}
 	m.XMLName = aux.XMLName
@@ -899,7 +899,7 @@ func (m *AttributeConsumingService) UnmarshalXML(d *xml.Decoder, start xml.Start
 		return err
 	}
 	type Alias AttributeConsumingService
-	return d.DecodeElement((*Alias)(m), &start)
+	return d.DecodeElement((*Alias)(m), unqualifiedAttributes(start))
 }
 
 // checkIndexAttr checks that start, an element of an indexed type, has the
@@ -965,7 +965,7 @@ func (m *AuthnAuthorityDescriptor) UnmarshalXML(d *xml.Decoder, start xml.StartE
 	}{
 		Alias: (*Alias)(m),
 	}
-	if err := d.DecodeElement(aux, &start); err != nil {
+	if err := d.DecodeElement(aux, unqualifiedAttributes(start)); err != nil {
 		return err
 	}
 	unmarshalRoleDescriptorAttrs(&m.RoleDescriptor, aux.ValidUntil, aux.CacheDuration)
@@ -1012,7 +1012,7 @@ func (m *PDPDescriptor) UnmarshalXML(d *xml.Decoder, start xml.StartElement) err
 	}{
 		Alias: (*Alias)(m),
 	}
-	if err := d.DecodeElement(aux, &start); err != nil {
+	if err := d.DecodeElement(aux, unqualifiedAttributes(start)); err != nil {
 		return err
 	}
 	unmarshalRoleDescriptorAttrs(&m.RoleDescriptor, aux.ValidUntil, aux.CacheDuration)
@@ -1061,7 +1061,7 @@ func (m *AttributeAuthorityDescriptor) UnmarshalXML(d *xml.Decoder, start xml.St
 	}{
 		Alias: (*Alias)(m),
 	}
-	if err := d.DecodeElement(aux, &start); err != nil {
+	if err := d.DecodeElement(aux, unqualifiedAttributes(start)); err != nil {
 		return err
 	}
 	unmarshalRoleDescriptorAttrs(&m.RoleDescriptor, aux.ValidUntil, aux.CacheDuration)
@@ -1131,7 +1131,7 @@ func (m *roleDescriptorXML) UnmarshalXML(d *xml.Decoder, start xml.StartElement)
 	}{
 		Alias: (*Alias)(m),
 	}
-	if err := d.DecodeElement(aux, &start); err != nil {
+	if err := d.DecodeElement(aux, unqualifiedAttributes(start)); err != nil {
 		return err
 	}
 	unmarshalRoleDescriptorAttrs((*RoleDescriptor)(m), aux.ValidUntil, aux.CacheDuration)
@@ -1214,7 +1214,7 @@ func (m *AffiliationDescriptor) UnmarshalXML(d *xml.Decoder, start xml.StartElem
 	}{
 		Alias: (*Alias)(m),
 	}
-	if err := d.DecodeElement(aux, &start); err != nil {
+	if err := d.DecodeElement(aux, unqualifiedAttributes(start)); err != nil {
 		return err
 	}
 	m.ValidUntil = time.Time(aux.ValidUntil)

@@ -70,18 +70,32 @@ const MaxDepth = 64
 // not add up, so the limit is on those in scope, not on the total.
 const MaxNamespacesInScope = 64
 
-// ErrTooDeep and ErrTooManyNamespaces report a document over MaxDepth or
-// MaxNamespacesInScope.
+// MaxAttributes is the largest number of attributes, namespace declarations
+// included, Validate accepts on an element. The elements of SAML messages
+// and metadata have about a dozen.
+//
+// What a start tag costs to check grows with the square of the number of
+// its attributes that have a namespace prefix of their own, declared or not
+// (see undoEncoderNamespaces), and that work happens for every message
+// received, before anything else looks at it: without a limit, one element
+// with tens of thousands of such attributes, a few hundred kilobytes, costs
+// seconds.
+const MaxAttributes = 128
+
+// ErrTooDeep, ErrTooManyNamespaces and ErrTooManyAttributes report a
+// document over MaxDepth, MaxNamespacesInScope or MaxAttributes.
 var (
 	ErrTooDeep           = fmt.Errorf("xml: elements nested more than %d deep", MaxDepth)
 	ErrTooManyNamespaces = fmt.Errorf("xml: more than %d namespace declarations in scope", MaxNamespacesInScope)
+	ErrTooManyAttributes = fmt.Errorf("xml: more than %d attributes on an element", MaxAttributes)
 )
 
 // Validate returns an error if any token of data does not survive a round
 // trip through encoding/xml unchanged, or if data nests elements more than
-// MaxDepth deep or has more than MaxNamespacesInScope namespace
-// declarations in scope at an element. It does not check that data is
-// well-formed beyond what encoding/xml's tokenizer requires.
+// MaxDepth deep, has more than MaxNamespacesInScope namespace declarations
+// in scope at an element, or has an element with more than MaxAttributes
+// attributes. It does not check that data is well-formed beyond what
+// encoding/xml's tokenizer requires.
 func Validate(data []byte) error {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	decoder.Strict = false
@@ -115,6 +129,8 @@ func Validate(data []byte) error {
 				err = ErrTooDeep
 			} else if inScope > MaxNamespacesInScope {
 				err = ErrTooManyNamespaces
+			} else if len(t.Attr) > MaxAttributes {
+				err = ErrTooManyAttributes
 			}
 		case xml.EndElement:
 			// The decoder is not strict, so an end tag may close nothing.
@@ -312,6 +328,9 @@ func tokensEqual(before, after xml.Token) bool {
 // and a prefixed attribute name with a generated prefix declared
 // (xmlns:gen="prefix") just before the attribute. Mapping these back gives
 // the names before had, if the token is stable.
+//
+// Each declaration is removed in a pass over all the attributes, which is
+// why Validate accepts no more than MaxAttributes of them on an element.
 func undoEncoderNamespaces(before, after xml.StartElement) xml.StartElement {
 	if len(after.Attr) <= len(before.Attr) {
 		return after

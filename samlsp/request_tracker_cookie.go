@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -144,14 +145,37 @@ func (t CookieRequestTracker) StopTrackingRequest(w http.ResponseWriter, r *http
 	return nil
 }
 
-// GetTrackedRequests returns all the pending tracked requests
+// maxTrackedRequestCookies is the most tracking cookies GetTrackedRequests
+// decodes. It runs before the SAML message is checked, any client can send
+// thousands of cookies that have the prefix, and decoding each one costs a
+// signature verification, so the number decoded is bounded.
+const maxTrackedRequestCookies = 32
+
+// GetTrackedRequests returns the pending tracked requests. It decodes at most
+// maxTrackedRequestCookies tracking cookies. If the request has more, those
+// are the one named by the RelayState in r.Form, so that the request being
+// answered is found whatever else is pending, and the last of the others,
+// which are the requests started most recently: a browser sends cookies of
+// the same path oldest first (RFC 6265 §5.4).
 func (t CookieRequestTracker) GetTrackedRequests(r *http.Request) []TrackedRequest {
-	rv := []TrackedRequest{}
+	cookies := []*http.Cookie{}
 	for _, cookie := range r.Cookies() {
 		if !strings.HasPrefix(cookie.Name, t.NamePrefix) {
 			continue
 		}
+		cookies = append(cookies, cookie)
+	}
+	if dropped := len(cookies) - maxTrackedRequestCookies; dropped > 0 {
+		own := t.cookieName(r.Form.Get("RelayState"))
+		i := slices.IndexFunc(cookies, func(c *http.Cookie) bool { return c.Name == own })
+		if i >= 0 && i < dropped {
+			cookies[dropped] = cookies[i]
+		}
+		cookies = cookies[dropped:]
+	}
 
+	rv := []TrackedRequest{}
+	for _, cookie := range cookies {
 		trackedRequest, err := t.Codec.Decode(cookie.Value)
 		if err != nil {
 			continue

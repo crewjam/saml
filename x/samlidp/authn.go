@@ -311,8 +311,7 @@ func (c *Config) ParseAuthnRequest(ctx context.Context, r *http.Request, opts ..
 	// A signed request is recorded before it is answered, with an error
 	// Response or not, so that it is answered only once.
 	if ireq.RequestSigned {
-		key := ReplayKey(req.ServiceProvider, req.ID)
-		if err := c.replayState.Consume(ctx, key, req.IssueInstant.Add(timelimit.IDPIssueDelay(idp))); err != nil {
+		if err := c.Consume(ctx, req.ServiceProvider, req.ID, req.IssueInstant.Add(timelimit.IDPIssueDelay(idp))); err != nil {
 			return nil, fmt.Errorf("samlidp: authn request %q: %w", req.ID, err)
 		}
 		req.Signed = true

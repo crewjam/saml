@@ -53,12 +53,12 @@ func readSOAPLogoutRequest(r *http.Request) ([]byte, error) {
 func (idp *IdentityProvider) serveSOAPLogoutRequest(w http.ResponseWriter, r *http.Request) {
 	req, err := NewIdpLogoutRequest(idp, r)
 	if err != nil {
-		idp.Logger.Printf("failed to parse SOAP logout request: %s", err)
+		idp.logf("failed to parse SOAP logout request: %s", err)
 		writeSOAPFault(w, soapFaultClient, "the logout request cannot be read")
 		return
 	}
 	if err := req.Validate(); err != nil {
-		idp.Logger.Printf("failed to validate SOAP logout request: %s", err)
+		idp.logf("failed to validate SOAP logout request: %s", err)
 		if !req.authenticated {
 			writeSOAPFault(w, soapFaultClient, "the logout request is refused")
 			return
@@ -73,7 +73,7 @@ func (idp *IdentityProvider) serveSOAPLogoutRequest(w http.ResponseWriter, r *ht
 	// Find the other participants before the sessions are ended.
 	participants, isParticipant, tracked, participantsErr := idp.sessionParticipantsOf(r, req.MatchesSession, req.ServiceProviderMetadata.EntityID)
 	if participantsErr != nil {
-		idp.Logger.Printf("cannot find the session participants to propagate logout request %s from %s to: %s",
+		idp.logf("cannot find the session participants to propagate logout request %s from %s to: %s",
 			req.Request.ID, req.ServiceProviderMetadata.EntityID, participantsErr)
 	}
 	if !isParticipant {
@@ -120,10 +120,10 @@ const backChannelLogoutConcurrency = 8
 func (idp *IdentityProvider) logoutParticipantsSOAP(r *http.Request, participants []SessionParticipant) int {
 	logFailure := func(participant SessionParticipant, err error) {
 		if errors.Is(err, ErrNoSOAPLogoutEndpoint) {
-			idp.Logger.Printf("cannot propagate a back-channel logout to %s: it has no SOAP SingleLogoutService", participant.ServiceProviderID)
+			idp.logf("cannot propagate a back-channel logout to %s: it has no SOAP SingleLogoutService", participant.ServiceProviderID)
 			return
 		}
-		idp.Logger.Printf("back-channel logout of %s failed: %s", participant.ServiceProviderID, err)
+		idp.logf("back-channel logout of %s failed: %s", participant.ServiceProviderID, err)
 	}
 
 	// The LogoutRequests are made one at a time, as making them reads
@@ -173,7 +173,7 @@ func (idp *IdentityProvider) logoutParticipantsSOAP(r *http.Request, participant
 // req, or a SOAP Server fault if that fails.
 func (idp *IdentityProvider) writeSOAPLogoutResponse(w http.ResponseWriter, req *IdpLogoutRequest, resp *LogoutResponse) {
 	if err := req.WriteLogoutResponse(w, resp); err != nil {
-		idp.Logger.Printf("failed to write SOAP logout response: %s", err)
+		idp.logf("failed to write SOAP logout response: %s", err)
 		writeSOAPFault(w, soapFaultServer, "the logout response cannot be made")
 	}
 }

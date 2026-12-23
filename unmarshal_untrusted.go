@@ -1,6 +1,7 @@
 package saml
 
 import (
+	"encoding/xml"
 	"fmt"
 
 	"github.com/beevik/etree"
@@ -127,4 +128,24 @@ func sanitizeAttributesForUnmarshal(root *etree.Element) {
 // with an upper case letter.
 func safeNamespacePrefix(prefix string) bool {
 	return prefix != "" && prefix[0] >= 'a' && prefix[0] <= 'z'
+}
+
+// unqualifiedAttributes returns a copy of start without its attributes that
+// are in a namespace, namespace declarations included. The metadata types
+// decode with it: metadata does not go through
+// sanitizeAttributesForUnmarshal, and its schema lets most elements carry
+// attributes of other namespaces (saml-metadata-2.0-os §2.3.2, for one), so
+// x:entityID or xmlns:entityID would otherwise be read as the entityID.
+//
+// The decoder has already recorded the namespace declarations of start, so
+// child elements decode as before.
+func unqualifiedAttributes(start xml.StartElement) *xml.StartElement {
+	attrs := make([]xml.Attr, 0, len(start.Attr))
+	for _, attr := range start.Attr {
+		if attr.Name.Space == "" {
+			attrs = append(attrs, attr)
+		}
+	}
+	start.Attr = attrs
+	return &start
 }

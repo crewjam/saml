@@ -92,6 +92,34 @@ func TestLogoutStateCookieGivesUpOnParticipantsThatDoNotFit(t *testing.T) {
 	assert.Check(t, decoded.partial())
 }
 
+// The state of a logout with hundreds of participants fits its cookie and
+// inflates to more than an HTTP-Redirect message may. The IdP signed it, so
+// it is read under a limit of its own.
+func TestLogoutStateLargerThanARedirectMessageIsRead(t *testing.T) {
+	test := NewIdentityProviderTest(t, applyKey)
+	state := &logoutState{Expires: TimeNow().Add(LogoutStateLifetime), ReturnURL: "https://idp.example.com/done"}
+	for i := 0; i < 400; i++ {
+		state.Pending = append(state.Pending, pendingParticipant{
+			ServiceProviderID: fmt.Sprintf("https://sp%d.example.com/saml2/metadata", i),
+			NameID: &NameID{
+				Format:        string(PersistentNameIDFormat),
+				NameQualifier: "https://idp.example.com/saml/metadata",
+				Value:         "alice@example.com",
+			},
+			SessionIndex: "idp-session-index",
+		})
+	}
+	payload, err := json.Marshal(state)
+	assert.NilError(t, err)
+	assert.Check(t, len(payload) > flateUncompressLimit, "%d bytes", len(payload))
+
+	cookie := setStateCookie(t, &test.IDP, state)
+	assert.Check(t, is.Len(state.Pending, 400))
+	decoded, err := test.IDP.decodeLogoutState(cookie.Value)
+	assert.NilError(t, err)
+	assert.Check(t, is.DeepEqual(state.Pending, decoded.Pending))
+}
+
 // A state written before it was deflated (plain base64 JSON, no prefix) is
 // still read, so a logout in progress during an upgrade carries on.
 func TestLogoutStateUndeflatedIsRead(t *testing.T) {

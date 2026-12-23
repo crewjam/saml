@@ -2,7 +2,6 @@ package samlmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -215,7 +214,7 @@ func (r *Remote) fetch(ctx context.Context) (*saml.EntityDescriptor, error) {
 	if !r.Signed && u.Scheme != "https" {
 		return nil, fmt.Errorf("%s: refusing to fetch metadata from %q: not an https URL, and no WithMetadataSigners", r.Prefix, u.Redacted())
 	}
-	data, err := Fetch(ctx, r.httpClient(), *u, r.MaxSize, r.Accept)
+	data, err := Fetch(ctx, r.httpClient(), *u, r.MaxSize, r.Accept, r.Signed)
 	if err != nil {
 		return nil, err
 	}
@@ -232,30 +231,12 @@ func (r *Remote) fetch(ctx context.Context) (*saml.EntityDescriptor, error) {
 }
 
 // httpClient returns the client to fetch metadata with: a copy of Client,
-// or one that times out after FetchTimeout, whose redirect policy, unless
-// Signed, also refuses to follow a redirect to a URL that is not https.
-// Without that, a redirect from https to http would let anyone on the
-// network path supply the metadata.
+// or one that times out after FetchTimeout. Unless Signed, Fetch refuses to
+// follow a redirect to a URL that is not https.
 func (r *Remote) httpClient() *http.Client {
 	c := *safehttp.Client(FetchTimeout, nil)
 	if r.Client != nil {
 		c = *r.Client
-	}
-	if r.Signed {
-		return &c
-	}
-	next := c.CheckRedirect
-	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if req.URL.Scheme != "https" {
-			return fmt.Errorf("%s: refusing to follow a redirect to %q: not an https URL, and no WithMetadataSigners", r.Prefix, req.URL.Redacted())
-		}
-		if next != nil {
-			return next(req, via)
-		}
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		return nil
 	}
 	return &c
 }

@@ -25,7 +25,7 @@ const (
 
 	// peekInflateLimit caps a message inflated from the HTTP-Redirect
 	// binding, as package saml does.
-	peekInflateLimit = 1 << 20
+	peekInflateLimit = 64 << 10
 )
 
 // PeekUnverifiedIssuer returns the entity ID that names the issuer of the SAML

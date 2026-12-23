@@ -97,14 +97,15 @@ func ParseSignedMetadataByEntityID(data []byte, entityID string, certs []*x509.C
 // The metadata names the certificates the service provider trusts to sign
 // assertions, so whoever controls the response controls who can log in. It
 // is not authenticated beyond what httpClient does: use an https URL, and
-// prefer FetchSignedMetadata, or metadata kept with the application.
+// prefer FetchSignedMetadata, or metadata kept with the application. A
+// redirect from an https URL to one that is not https is not followed.
 //
 // If the URL comes from someone you do not fully trust and you pass an
 // httpClient, guard its dialer against reaching your own network
 // (server-side request forgery), as the default client does, such as with
 // code.dny.dev/ssrf.
 func FetchMetadata(ctx context.Context, httpClient *http.Client, metadataURL url.URL) (*saml.EntityDescriptor, error) {
-	data, err := fetchMetadataBytes(ctx, httpClient, metadataURL)
+	data, err := fetchMetadataBytes(ctx, httpClient, metadataURL, false)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +116,7 @@ func FetchMetadata(ctx context.Context, httpClient *http.Client, metadataURL url
 // entity whose entityID is entityID. Use it to select an IDP from aggregate
 // metadata, such as a federation's metadata feed. See ParseMetadataByEntityID.
 func FetchMetadataByEntityID(ctx context.Context, httpClient *http.Client, metadataURL url.URL, entityID string) (*saml.EntityDescriptor, error) {
-	data, err := fetchMetadataBytes(ctx, httpClient, metadataURL)
+	data, err := fetchMetadataBytes(ctx, httpClient, metadataURL, false)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +127,7 @@ func FetchMetadataByEntityID(ctx context.Context, httpClient *http.Client, metad
 // ParseSignedMetadata: its root element must carry a valid signature made
 // with one of certs.
 func FetchSignedMetadata(ctx context.Context, httpClient *http.Client, metadataURL url.URL, certs []*x509.Certificate) (*saml.EntityDescriptor, error) {
-	data, err := fetchMetadataBytes(ctx, httpClient, metadataURL)
+	data, err := fetchMetadataBytes(ctx, httpClient, metadataURL, true)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +137,7 @@ func FetchSignedMetadata(ctx context.Context, httpClient *http.Client, metadataU
 // FetchSignedMetadataByEntityID fetches metadata from metadataURL and parses
 // it with ParseSignedMetadataByEntityID.
 func FetchSignedMetadataByEntityID(ctx context.Context, httpClient *http.Client, metadataURL url.URL, entityID string, certs []*x509.Certificate) (*saml.EntityDescriptor, error) {
-	data, err := fetchMetadataBytes(ctx, httpClient, metadataURL)
+	data, err := fetchMetadataBytes(ctx, httpClient, metadataURL, true)
 	if err != nil {
 		return nil, err
 	}
@@ -150,8 +151,10 @@ func FetchSignedMetadataByEntityID(ctx context.Context, httpClient *http.Client,
 // fetching a single IDP's metadata.
 var MaxMetadataSize int64 = 256 << 20
 
-func fetchMetadataBytes(ctx context.Context, httpClient *http.Client, metadataURL url.URL) ([]byte, error) {
-	data, err := samlmd.Fetch(ctx, httpClient, metadataURL, MaxMetadataSize, "")
+// fetchMetadataBytes fetches metadata from metadataURL. signed reports that
+// the caller checks its signature: see samlmd.Fetch.
+func fetchMetadataBytes(ctx context.Context, httpClient *http.Client, metadataURL url.URL, signed bool) ([]byte, error) {
+	data, err := samlmd.Fetch(ctx, httpClient, metadataURL, MaxMetadataSize, "", signed)
 	var tooLarge *samlmd.TooLargeError
 	if errors.As(err, &tooLarge) {
 		return nil, fmt.Errorf("%s (MaxMetadataSize)", tooLarge)

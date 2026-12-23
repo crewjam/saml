@@ -181,7 +181,8 @@ const MaxLogoutRequestRelayStateLength = 1024
 // if the IdP's AcceptLogoutRequestBaseID is set. An EncryptedID is decrypted
 // with the IdP's Key, if it is an *rsa.PrivateKey, then with each of its
 // DecryptionKeys; Request.NameID (or Request.BaseID) is then set to the
-// identifier it holds.
+// identifier it holds. One encrypted with a block cipher in CBC mode is
+// refused unless the IdP's AcceptCBCEncryptedID is set.
 //
 // The request must be signed: with the HTTP-Redirect binding, with a query
 // string signature (SigAlg and Signature) or an enveloped XML signature;
@@ -245,7 +246,7 @@ func (req *IdpLogoutRequest) Validate() error {
 
 	// Record the request last, so that only a request that is otherwise
 	// valid uses up its ID.
-	if err := consumeLogoutRequest(req.IDP.ReplayCache, &req.Request, req.IDP.limits()); err != nil {
+	if err := consumeLogoutRequest(req.IDP.ReplayCache, &req.Request, req.IDP.limits(), req.IDP.now); err != nil {
 		return fmt.Errorf("cannot accept logout request from %s: %w", serviceProviderID, err)
 	}
 	return nil
@@ -336,8 +337,38 @@ func (req *IdpLogoutRequest) validateFields() error {
 	if r.NotOnOrAfter != nil && !req.Now.Before(r.NotOnOrAfter.Add(req.IDP.maxClockSkew())) {
 		return fmt.Errorf("logout request expired at %s", r.NotOnOrAfter)
 	}
+	if err := req.IDP.checkEncryptedIDCipher(r.EncryptedID); err != nil {
+		return fmt.Errorf("logout request: %w", err)
+	}
 	if err := resolveLogoutRequestNameID(r, req.IDP.decryptElement, req.IDP.AcceptLogoutRequestBaseID); err != nil {
 		return fmt.Errorf("logout request: %w", err)
+	}
+	return nil
+}
+
+// checkEncryptedIDCipher implements AcceptCBCEncryptedID: unless it is set,
+// it refuses encryptedID, the EncryptedID of a LogoutRequest (or nil), if one
+// of its EncryptedData children is encrypted with a CBC block cipher. The
+// request is signed by the service provider that sent it, which need not be
+// the one that made the ciphertext, and the answer to the request shows
+// whether it decrypted. It only reads the EncryptionMethod, so nothing is
+// decrypted.
+func (idp *IdentityProvider) checkEncryptedIDCipher(encryptedID *etree.Element) error {
+	if encryptedID == nil || idp.AcceptCBCEncryptedID {
+		return nil
+	}
+	for _, encryptedDataEl := range encryptedID.ChildElements() {
+		if encryptedDataEl.Tag != "EncryptedData" {
+			continue
+		}
+		for _, methodEl := range encryptedDataEl.ChildElements() {
+			if methodEl.Tag != "EncryptionMethod" {
+				continue
+			}
+			if algorithm := methodEl.SelectAttrValue("Algorithm", ""); cbcAlgorithms[algorithm] {
+				return classify(fmt.Errorf("the EncryptedID is encrypted with %s, which does not authenticate the ciphertext and is refused unless AcceptCBCEncryptedID is set", algorithm), ErrUnsupported)
+			}
+		}
 	}
 	return nil
 }
@@ -621,12 +652,12 @@ func (idp *IdentityProvider) ServeSLO(w http.ResponseWriter, r *http.Request) {
 
 	req, err := NewIdpLogoutRequest(idp, r)
 	if err != nil {
-		idp.Logger.Printf("failed to parse logout request: %s", err)
+		idp.logf("failed to parse logout request: %s", err)
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
 	if err := req.Validate(); err != nil {
-		idp.Logger.Printf("failed to validate logout request: %s", err)
+		idp.logf("failed to validate logout request: %s", err)
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
@@ -634,14 +665,14 @@ func (idp *IdentityProvider) ServeSLO(w http.ResponseWriter, r *http.Request) {
 	// Find the other participants before the sessions are ended.
 	participants, isParticipant, tracked, participantsErr := idp.sessionParticipantsOf(r, req.MatchesSession, req.ServiceProviderMetadata.EntityID)
 	if participantsErr != nil {
-		idp.Logger.Printf("cannot find the session participants to propagate logout request %s from %s to: %s",
+		idp.logf("cannot find the session participants to propagate logout request %s from %s to: %s",
 			req.Request.ID, req.ServiceProviderMetadata.EntityID, participantsErr)
 	}
 
 	if !isParticipant {
 		idp.refuseNonParticipantLogout(req)
 		if err := req.WriteLogoutResponse(w, req.MakeLogoutResponse(StatusRequester)); err != nil {
-			idp.Logger.Printf("failed to write logout response: %s", err)
+			idp.logf("failed to write logout response: %s", err)
 			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		}
 		return
@@ -658,7 +689,7 @@ func (idp *IdentityProvider) ServeSLO(w http.ResponseWriter, r *http.Request) {
 		resp = makeLogoutResponseWithStatus(req, true)
 	}
 	if err := req.WriteLogoutResponse(w, resp); err != nil {
-		idp.Logger.Printf("failed to write logout response: %s", err)
+		idp.logf("failed to write logout response: %s", err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
@@ -668,7 +699,7 @@ func (idp *IdentityProvider) ServeSLO(w http.ResponseWriter, r *http.Request) {
 // refused because its service provider is not a participant of the sessions
 // it names. The caller answers it with StatusRequester.
 func (idp *IdentityProvider) refuseNonParticipantLogout(req *IdpLogoutRequest) {
-	idp.Logger.Printf("refusing logout request %s from %s: it is not a participant of the sessions it names",
+	idp.logf("refusing logout request %s from %s: it is not a participant of the sessions it names",
 		req.Request.ID, req.ServiceProviderMetadata.EntityID)
 }
 
@@ -679,12 +710,12 @@ func (idp *IdentityProvider) refuseNonParticipantLogout(req *IdpLogoutRequest) {
 func (idp *IdentityProvider) invalidateSession(w http.ResponseWriter, r *http.Request, req *IdpLogoutRequest) string {
 	invalidator, ok := idp.SessionProvider.(SessionInvalidator)
 	if !ok {
-		idp.Logger.Printf("cannot terminate session for logout request %s from %s: the SessionProvider does not implement SessionInvalidator",
+		idp.logf("cannot terminate session for logout request %s from %s: the SessionProvider does not implement SessionInvalidator",
 			req.Request.ID, req.ServiceProviderMetadata.EntityID)
 		return StatusResponder
 	}
 	if err := invalidator.InvalidateSession(w, r, req); err != nil {
-		idp.Logger.Printf("failed to terminate session for logout request %s from %s: %s",
+		idp.logf("failed to terminate session for logout request %s from %s: %s",
 			req.Request.ID, req.ServiceProviderMetadata.EntityID, err)
 		return StatusResponder
 	}

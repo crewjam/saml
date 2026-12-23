@@ -121,7 +121,10 @@ var AcceptBaseID EndpointOption = func(o *endpointOptions) { o.acceptBaseID = tr
 // to it (as x/samlsp/slo.EncryptNameID does), and decrypts with key. The
 // previous keys, if any, also decrypt, for SPs that have not yet fetched
 // the IdP metadata since the key was rotated. Without it, the IdP publishes
-// no encryption certificate, and refuses encrypted NameIDs.
+// no encryption certificate, and refuses encrypted NameIDs. One encrypted
+// with AES-CBC is refused either way, unless
+// saml.IdentityProvider.AcceptCBCEncryptedID is set (see
+// samlidp.WithIdentityProvider).
 func WithDecryptionKey(key *rsa.PrivateKey, cert *x509.Certificate, previous ...*rsa.PrivateKey) EndpointOption {
 	return func(o *endpointOptions) {
 		o.encryptionCert = cert

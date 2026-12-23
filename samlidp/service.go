@@ -22,8 +22,10 @@ type Service struct {
 	Metadata saml.EntityDescriptor
 
 	// RawMetadata is the metadata document exactly as HandlePutService
-	// received it, XML signatures and all. Services stored by earlier
-	// versions have only Metadata.
+	// received it, XML signatures and all, or, if the server has
+	// SPMetadataCertificates, only the content of it that the verified
+	// signature covers. Services stored by earlier versions have only
+	// Metadata.
 	RawMetadata []byte `json:",omitempty"`
 }
 
@@ -174,11 +176,19 @@ func (s *Server) HandleGetService(w http.ResponseWriter, r *http.Request) {
 //
 // If SPMetadataCertificates is set, the metadata must be signed with one of
 // them, and only the content the signature covers is stored; unsigned
-// metadata, or metadata whose signature does not verify, is refused with
-// 400 Bad Request.
+// metadata, metadata whose signature does not verify, or metadata whose
+// validUntil has passed, is refused with 400 Bad Request.
 //
-// The request body is stored as it was received (see Service.RawMetadata),
-// and GET /services/:id returns it unchanged.
+// Each of SPMetadataCertificates signs for any entity ID, so the signature
+// does not say that the metadata may replace that of a service stored under
+// another :id. Metadata whose entity ID another service has is then refused
+// with 409 Conflict: delete that service first to move the entity ID.
+//
+// Without SPMetadataCertificates the request body is stored as it was
+// received (see Service.RawMetadata), and GET /services/:id returns it
+// unchanged. With them, what is stored and returned is the signed content
+// (see saml.VerifyMetadataSignature), so that a restarted server, which
+// parses the stored document again, registers what this one verified.
 func (s *Server) HandlePutService(w http.ResponseWriter, r *http.Request) {
 	service := Service{}
 
@@ -188,7 +198,7 @@ func (s *Server) HandlePutService(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
-	metadata, err := verifiedSPMetadata(data, s.SPMetadataCertificates)
+	metadata, data, err := verifiedSPMetadata(data, s.SPMetadataCertificates, s.now())
 	if err != nil {
 		s.logger.Printf("ERROR: %s", err)
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
@@ -201,6 +211,18 @@ func (s *Server) HandlePutService(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.servicesMu.Lock()
 	defer s.servicesMu.Unlock()
+
+	// The signature vouches for the metadata, not for the service it is
+	// sent as: a service provider whose certificate is trusted must not
+	// take the place of another one by publishing metadata with the
+	// other's entity ID.
+	if len(s.SPMetadataCertificates) > 0 {
+		if other, ok := s.serviceWithEntityID(metadata.EntityID, id); ok {
+			s.logger.Printf("ERROR: metadata for service %q has the entity ID %q of service %q", id, metadata.EntityID, other)
+			http.Error(w, http.StatusText(http.StatusConflict), http.StatusConflict)
+			return
+		}
+	}
 
 	// The entity ID the service had before, to unregister it if the new
 	// metadata has a different one.
@@ -272,6 +294,21 @@ func (s *Server) storedServiceEntityID(id string) (string, bool) {
 		return "", false
 	}
 	return service.Metadata.EntityID, true
+}
+
+// serviceWithEntityID returns the ID of a service other than id whose
+// entity ID is entityID, if there is one: the first in order when there are
+// several.
+func (s *Server) serviceWithEntityID(entityID, id string) (string, bool) {
+	s.idpConfigMu.RLock()
+	defer s.idpConfigMu.RUnlock()
+	other, found := "", false
+	for otherID, metadata := range s.services {
+		if otherID != id && metadata.EntityID == entityID && (!found || otherID < other) {
+			other, found = otherID, true
+		}
+	}
+	return other, found
 }
 
 // setService registers metadata as the service stored as id. The caller
