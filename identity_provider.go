@@ -1897,11 +1897,10 @@ func (DefaultAssertionMaker) MakeAssertion(req *IdpAuthnRequest, session *Sessio
 				},
 			},
 		},
-		AttributeStatements: []AttributeStatement{
-			{
-				Attributes: attributes,
-			},
-		},
+	}
+	// An AttributeStatement holds at least one attribute (saml-core §2.7.3).
+	if len(attributes) > 0 {
+		req.Assertion.AttributeStatements = []AttributeStatement{{Attributes: attributes}}
 	}
 
 	return nil
