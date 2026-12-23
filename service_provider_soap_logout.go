@@ -291,6 +291,9 @@ func (sp *ServiceProvider) MakeSOAPLogoutRequest(nameID NameID, opts ...LogoutRe
 	for _, opt := range opts {
 		opt(req)
 	}
+	if err := sp.checkLogoutSessionIndex(req); err != nil {
+		return nil, err
+	}
 	if sp.EncryptLogoutNameID {
 		if err := sp.EncryptLogoutRequestNameID(req); err != nil {
 			return nil, err

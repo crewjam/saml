@@ -42,7 +42,9 @@ var errSLOUnexpectedMessage = errors.New("saml: single logout endpoint received 
 
 // HandleStartLogout starts SP initiated single logout. It deletes the local
 // session and sends the browser to the IDP with a LogoutRequest for the
-// session's NameID (and its SessionIndexes, if known), using LogoutBinding if it
+// session's NameID (with the Format and SPNameQualifier the IDP gave it, if
+// the session is a SessionWithSAMLNameID that knows them, and with its
+// SessionIndexes, if known), using LogoutBinding if it
 // is set and the IDP supports it, otherwise the HTTP-Redirect binding if the
 // IDP supports it and the HTTP-POST binding otherwise. The
 // request is tracked with LogoutRequestTracker, and its index is the
@@ -65,6 +67,10 @@ var errSLOUnexpectedMessage = errors.New("saml: single logout endpoint received 
 // If the request has no session, or the IDP metadata lists no
 // SingleLogoutService, only the local session is ended and the browser is
 // redirected to "/".
+//
+// If ServiceProvider.RequireLogoutSessionIndex is set and the session has no
+// SessionIndex, the local session is ended, no LogoutRequest is sent, and the
+// error is passed to OnError.
 //
 // If RequirePOSTToStartLogout is set, any method but POST is refused with
 // 405 Method Not Allowed.
@@ -107,7 +113,25 @@ func (m *Middleware) HandleStartLogout(w http.ResponseWriter, r *http.Request) {
 		m.startSOAPLogout(w, r, soapNameID, opts)
 		return
 	}
+	if withSAMLNameID, ok := session.(SessionWithSAMLNameID); ok {
+		if samlNameID, ok := withSAMLNameID.GetSAMLNameID(); ok {
+			opts = append(opts, m.withSAMLNameID(samlNameID))
+		}
+	}
 	m.startFrontChannelLogout(w, r, nameID, opts, true)
+}
+
+// withSAMLNameID returns the option that makes a front-channel LogoutRequest
+// name the user with nameID, the full NameID the IDP issued, as saml-profiles
+// §4.4.4.1 requires, but for its NameQualifier: that is always the entity ID
+// of the IDP. The request goes where the IDP's metadata says, which may be
+// another IDP that trusts this service provider, and one IDP must not name
+// the users of another (see MakeSOAPLogoutRequest).
+func (m *Middleware) withSAMLNameID(nameID saml.NameID) saml.LogoutRequestOption {
+	if m.ServiceProvider.IDPMetadata != nil {
+		nameID.NameQualifier = m.ServiceProvider.IDPMetadata.EntityID
+	}
+	return saml.WithNameID(nameID)
 }
 
 // revokeLoggedOutSession ends, on the server, the session the user is
@@ -167,6 +191,13 @@ func (m *Middleware) startFrontChannelLogout(w http.ResponseWriter, r *http.Requ
 	logoutRequest, err := m.ServiceProvider.MakeLogoutRequest(
 		m.ServiceProvider.GetSLOBindingLocation(binding), nameID, opts...)
 	if err != nil {
+		// Without a SessionIndex to send, trying again cannot help: end the
+		// local session, or the user could not log out at all.
+		if deleteSession && errors.Is(err, saml.ErrMissingElement) {
+			if deleteErr := m.Session.DeleteSession(w, r); deleteErr != nil {
+				err = errors.Join(err, deleteErr)
+			}
+		}
 		m.OnError(w, r, err)
 		return
 	}
