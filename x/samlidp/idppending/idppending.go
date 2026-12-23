@@ -102,16 +102,20 @@
 // assertion, and each InResponseTo, only once, as x/samlsp does; for SPs
 // that do not, pass RecordTaken to New. Take then also records each
 // request it returns in the samlidp.ReplayState of the Config (see
-// samlidp.WithReplayState), under samlidp.ReplayKey of the SP and the
-// request's ID prefixed with "AuthnRequestTaken:" (or, for an
-// IdP-initiated login, which has no ID, the handle's random value prefixed
-// with "IDPInitiatedTaken:"), until the cookie expires, and refuses one
-// already recorded with ErrTaken. The record must be shared by every
-// server that serves the login, which the default, in memory, is not. A
-// request that the SP sends again, unsigned, is a new request to Remember,
-// but its ID is the same, so with RecordTaken it is refused once its first
-// copy has been taken. (ParseAuthnRequest already accepts a signed request
-// only once.)
+// samlidp.WithReplayState), under samlidp.ReplayKey of the SP and, for a
+// request that is Signed, its ID prefixed with "AuthnRequestTaken:", or,
+// for any other, the handle's random value prefixed with "UnsignedTaken:"
+// (for an IdP-initiated login, which has no ID, with "IDPInitiatedTaken:"),
+// until the cookie expires, and refuses one already recorded with
+// ErrTaken. The record must be shared by every server that serves the
+// login, which the default, in memory, is not.
+//
+// The ID of a request is tied to the SP only by a verified signature.
+// Anyone can send an unsigned request that carries the ID of a request
+// waiting in another browser, and that must not get the waiting one
+// refused. An unsigned request is therefore recorded by its cookie, not by
+// its ID, and one that the SP sends again is a new request to Remember and
+// to Take. (ParseAuthnRequest already accepts a signed request only once.)
 //
 // # Security
 //
@@ -502,9 +506,16 @@ func (t *Tracker) Take(w http.ResponseWriter, r *http.Request, handle string) (*
 	}
 	req, _ := p.expand() // open checked it
 	if t.record {
+		// The ID belongs to the SP only if a signature was verified. The
+		// sender of an unsigned request picks its ID, and may pick the ID
+		// of a request that waits in another browser, so an unsigned
+		// request is recorded by its cookie's random value, not its ID.
 		id := "AuthnRequestTaken:" + req.ID
-		if req.ID == "" {
+		switch {
+		case req.ID == "":
 			id = "IDPInitiatedTaken:" + p.Token
+		case !req.Signed:
+			id = "UnsignedTaken:" + p.Token
 		}
 		if err := t.config.Consume(r.Context(), req.ServiceProvider, id, time.Unix(p.Expires, 0)); err != nil {
 			if errors.Is(err, saml.ErrAssertionReplayed) {
