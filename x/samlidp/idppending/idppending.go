@@ -43,7 +43,11 @@
 //
 // The cookie is encrypted and authenticated with AES-256-GCM, under a key
 // derived from the key passed to New, and bound to its slot: the browser
-// cannot read it, change it, or move it to another slot. It is encrypted,
+// cannot read it, change it, or move it to another slot. It also says which
+// IdP remembered it, with a hash of the entity ID of the Config: a request
+// was checked against the service providers of that IdP alone, by its
+// ParseAuthnRequest, so the Tracker of another IdP that has the same key,
+// like another tenant's on one server, does not return it. It is encrypted,
 // not only authenticated as the cookies of x/samlsp/pending are, because
 // what it holds is not the application's to choose: it is whatever the SP
 // put in its request, which may name the user (Subject), carry the SP's
@@ -189,8 +193,9 @@ const minCookieSize = 512
 
 // ErrNotFound is returned by Take and Peek when the browser has no
 // request for the handle: it was never remembered in this browser, it was
-// already taken, it was replaced by a later request in its slot, or the
-// handle is malformed.
+// already taken, it was replaced by a later request in its slot, it is a
+// request that the Tracker of another IdP remembered, or the handle is
+// malformed.
 var ErrNotFound = errors.New("idppending: no request is waiting for this handle")
 
 // ErrExpired is returned by Take and Peek when the request for the handle
@@ -211,6 +216,7 @@ var ErrTaken = errors.New("idppending: the request was already taken")
 // one with New. It is safe for concurrent use.
 type Tracker struct {
 	config *samlidp.Config
+	idp    string // idpTag of the entity ID of config
 	aead   cipher.AEAD
 	prefix string
 	path   string
@@ -301,8 +307,10 @@ const cipherKeyLabel = "github.com/crewjam/saml/x/samlidp/idppending AES-256-GCM
 // New returns a Tracker for the requests of config, whose cookies are
 // encrypted under key. key must be at least MinKeyLength random bytes,
 // kept secret and shared by every server that serves the login. Changing
-// it fails the requests waiting. The Tracker reads the time with
-// config.Now and random values from config.Rand.
+// it fails the requests waiting. Several IdPs may use one key for their
+// Trackers: a Tracker returns a request only if it was remembered for the
+// entity ID of its own config. The Tracker reads the time with config.Now
+// and random values from config.Rand.
 func New(config *samlidp.Config, key []byte, opts ...Option) (*Tracker, error) {
 	if config == nil {
 		return nil, errors.New("idppending: the config is nil")
@@ -326,6 +334,7 @@ func New(config *samlidp.Config, key []byte, opts ...Option) (*Tracker, error) {
 	}
 	t := &Tracker{
 		config: config,
+		idp:    idpTag(config.EntityID()),
 		aead:   aead,
 		prefix: DefaultCookiePrefix,
 		path:   "/",
@@ -404,6 +413,7 @@ func (t *Tracker) Remember(w http.ResponseWriter, r *http.Request, req *samlidp.
 	p := compact(req)
 	p.Token = base64.RawURLEncoding.EncodeToString(token[:])
 	p.Expires = t.config.Now().Add(t.maxAge).Unix()
+	p.IDP = t.idp
 	body, err := json.Marshal(p)
 	if err != nil {
 		return "", err
@@ -549,6 +559,12 @@ func (t *Tracker) find(r *http.Request, handle string) (name string, _ payload, 
 			invalid = true
 		case !hmac.Equal([]byte(p.Token), []byte(token)):
 			other = true // a later request replaced it
+		case p.IDP != t.idp:
+			// It is a request of another IdP whose Tracker has the same
+			// key. That IdP's ParseAuthnRequest accepted it, which does
+			// not say that this one's would; and it is still waiting
+			// there, so the cookie is left alone.
+			other = true
 		case t.config.Now().Unix() >= p.Expires:
 			expired = &p
 		default:
