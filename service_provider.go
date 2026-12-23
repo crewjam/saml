@@ -30,6 +30,7 @@ import (
 	dsig "github.com/russellhaering/goxmldsig"
 	"github.com/russellhaering/goxmldsig/etreeutils"
 
+	"github.com/crewjam/saml/internal/xmldsig"
 	"github.com/crewjam/saml/internal/xmlroundtrip"
 
 	"github.com/crewjam/saml/internal/signerutil"
@@ -71,6 +72,10 @@ type SignedElementVerifier interface {
 //
 // Can be implemented in order to override ServiceProvider's default
 // way of verifying signatures.
+//
+// The element is passed as it was received. An ECDSA SignatureValue in it is
+// normally encoded as XML Signature 1.1 §6.4.3 requires (r||s), which
+// dsig's ValidationContext.Validate does not verify: it needs ASN.1 DER.
 type SignatureVerifier interface {
 	VerifySignature(validationContext *dsig.ValidationContext, el *etree.Element) error
 }
@@ -283,6 +288,14 @@ type ServiceProvider struct {
 	// (saml-profiles §4.4.3.1 and §4.4.3.4). If empty, SignatureMethod is
 	// used for them too. It takes the same values as SignatureMethod.
 	LogoutSignatureMethod string
+
+	// ECDSASignatureDER, if true, encodes the XML signatures this service provider makes
+	// with an ECDSA key as ASN.1 DER, not as XML Signature 1.1 §6.4.3
+	// requires. Set it only for a peer that runs a version of this module
+	// that does not verify the standard encoding: 0.6.4 and earlier. Either
+	// encoding is always accepted. It does not affect RSA keys, nor
+	// HTTP-Redirect and HTTP-POST-SimpleSign signatures, which are always DER.
+	ECDSASignatureDER bool
 
 	// SignMetadata, if true, asks that the SP metadata be published with an
 	// enveloped XML signature made with Key; samlsp.Middleware.ServeMetadata
@@ -1173,6 +1186,10 @@ func (sp *ServiceProvider) SignEntityDescriptor(ed *EntityDescriptor) (*etree.El
 }
 
 // GetSigningContext returns a dsig.SigningContext initialized based on the Service Provider's configuration
+//
+// With an ECDSA key, it makes the signatures XML Signature asks for (see
+// ECDSASignatureDER), and SignString returns that encoding too. To sign
+// for the HTTP-Redirect binding, use RedirectBindingURL.
 func GetSigningContext(sp *ServiceProvider) (*dsig.SigningContext, error) {
 	return sp.signingContext(sp.SignatureMethod)
 }
@@ -1262,7 +1279,7 @@ func (sp *ServiceProvider) signingContext(signatureMethod string) (*dsig.Signing
 	if err != nil {
 		return nil, err
 	}
-	signingContext, err := dsig.NewSigningContext(sp.Key, chain)
+	signingContext, err := xmldsig.NewSigningContext(sp.Key, chain, sp.ECDSASignatureDER)
 	if err != nil {
 		return nil, err
 	}
@@ -3132,6 +3149,7 @@ func (sp *ServiceProvider) validateSignatureUnclassified(el *etree.Element, meta
 	// dsig validation of the same element that trusts only that
 	// certificate, so this accepts exactly what one of them would accept
 	// had the IdP named it in KeyInfo.
+	xmldsig.NormalizeSignature(el)
 	if noCertInKeyInfo && len(certs) > 1 {
 		signed, err := validatedWithEachCert(validationContext, certs, el)
 		if err != nil {

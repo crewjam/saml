@@ -349,6 +349,8 @@
 //
 // RSA-SHA1 signatures, AES-128/256 (CBC and GCM) and RSA-OAEP are supported; set ServiceProvider.RejectSHA1Signatures or IdentityProvider.RejectSHA1Signatures to refuse SHA-1 signatures.
 //
+// ECDSA signatures in XML are encoded as [XML Signature 1.1] §6.4.3 requires, as the concatenation of r and s. Versions 0.6.4 and earlier made and accepted only ASN.1 DER, which other implementations refuse. Both encodings are now accepted; set ServiceProvider.ECDSASignatureDER or IdentityProvider.ECDSASignatureDER to keep sending DER to a peer that runs one of those versions. ECDSA signatures of the HTTP-Redirect and HTTP-POST-SimpleSign bindings, whose encoding the bindings do not specify, are sent as DER, as OpenSAML does, and accepted in either encoding.
+//
 // Time values are read leniently. [SAMLCore] §1.3.3 says they "MUST be expressed in UTC form, with no time zone component", which some implementations write with no zone designator and most with a trailing Z. Both are accepted, a time with no zone being read as UTC, and so is a time with a numeric offset, which is converted to UTC. Times are always written in UTC with Z.
 //
 // # References
@@ -382,6 +384,7 @@
 // [interoperable SAML]: https://kantarainitiative.github.io/SAMLprofiles/saml2int.html
 // [sstc-saml-binding-simplesign-cs-01]: https://docs.oasis-open.org/security/saml/Post2.0/sstc-saml-binding-simplesign-cs-01.pdf
 // [SAMLConformance]: http://docs.oasis-open.org/security/saml/v2.0/saml-conformance-2.0-os.pdf
+// [XML Signature 1.1]: https://www.w3.org/TR/xmldsig-core1/#sec-ECDSA
 // [SAMLCore]: http://docs.oasis-open.org/security/saml/v2.0/saml-core-2.0-os.pdf
 // [SAMLBindings]: http://docs.oasis-open.org/security/saml/v2.0/saml-bindings-2.0-os.pdf
 // [SAMLProfiles]: http://docs.oasis-open.org/security/saml/v2.0/saml-profiles-2.0-os.pdf

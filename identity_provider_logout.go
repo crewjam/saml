@@ -15,6 +15,7 @@ import (
 	dsig "github.com/russellhaering/goxmldsig"
 	"github.com/russellhaering/goxmldsig/etreeutils"
 
+	"github.com/crewjam/saml/internal/xmldsig"
 	"github.com/crewjam/saml/internal/xmlroundtrip"
 )
 
@@ -765,6 +766,7 @@ func verifiedEnvelopedElement(el *etree.Element, certs []*x509.Certificate, cloc
 	// See ServiceProvider.validateSignature: without a certificate in
 	// KeyInfo, dsig can only pick the certificate itself if it trusts
 	// exactly one.
+	xmldsig.NormalizeSignature(el)
 	var signed *etree.Element
 	if noCertInKeyInfo && len(certs) > 1 {
 		signed, err = validatedWithEachCert(validationContext, certs, el)

@@ -25,6 +25,7 @@ import (
 	"github.com/crewjam/saml"
 	"github.com/crewjam/saml/internal/signerutil"
 	"github.com/crewjam/saml/internal/timelimit"
+	"github.com/crewjam/saml/internal/xmldsig"
 	"github.com/crewjam/saml/x/samlsp/replay"
 )
 
@@ -705,7 +706,7 @@ func signingContext(idp *saml.IdentityProvider) (*dsig.SigningContext, error) {
 	for _, cert := range idp.Intermediates {
 		certs = append(certs, cert.Raw)
 	}
-	ctx, err := dsig.NewSigningContext(idp.Signer, certs)
+	ctx, err := xmldsig.NewSigningContext(idp.Signer, certs, idp.ECDSASignatureDER)
 	if err != nil {
 		return nil, err
 	}

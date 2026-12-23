@@ -1,0 +1,9 @@
+<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" ID="id-p384" entityID="https://idp.example.com/p384"><ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:SignedInfo><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384"/><ds:Reference URI="#id-p384"><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/><ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#sha384"/><ds:DigestValue>3Jisf9/fiHOZdxG1Vqfxp2fZejCVeTnkr08XfQSblBu4FK8QBdrO14uSHXkog1mX</ds:DigestValue></ds:Reference></ds:SignedInfo><ds:SignatureValue>zx5ZdwUa1yiQc/ZRVQGTcGGOk1m2PyBeNAkM8vVsohGyPcO7TzwloLVTy6+RAI19b3e8OkUYykULMS/X97Xmp42UxnA1yTHdqpCdZKFWLwy2afA/f8k04RXWQuJ25qlB</ds:SignatureValue><ds:KeyInfo><ds:X509Data><ds:X509Certificate>MIIBWTCB4KADAgECAgEBMAoGCCqGSM49BAMDMBcxFTATBgNVBAMMDHNpZ254bWwg
+cDM4NDAgFw0yMDAxMDEwMDAwMDBaGA8yMTIwMDEwMTAwMDAwMFowFzEVMBMGA1UE
+AwwMc2lnbnhtbCBwMzg0MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAENTn3dRQqBMKu
+Sgy5NLV68k/8OtUwXf2uWa3XhHvB8l8eM3cQ8mnmoL71auJZskigXmYfJ9TTB2iw
+mA03DVayAlag8NmJu+nruj1RiJB3F9CwwKQwcdJjEEVuVqXhJLLXMAoGCCqGSM49
+BAMDA2gAMGUCMQCdi1vuGaFJd/9tzJwW6vewo2qN8lrwfvGWrp8w8kR2xVCfJF2g
+9qrWJ8z3xL6OXE4CMBFH0qeojIJgJQWc3tDaE0YJjsxvnBzkayn2WheYLyXn2xT1
+20+CDdW0JTp4fWENrQ==
+</ds:X509Certificate></ds:X509Data></ds:KeyInfo></ds:Signature></md:EntityDescriptor>

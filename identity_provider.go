@@ -3,6 +3,7 @@ package saml
 import (
 	"bytes"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
@@ -25,6 +26,7 @@ import (
 	dsig "github.com/russellhaering/goxmldsig"
 
 	"github.com/crewjam/saml/attrname"
+	"github.com/crewjam/saml/internal/xmldsig"
 	"github.com/crewjam/saml/internal/xmlroundtrip"
 
 	"github.com/crewjam/saml/internal/signerutil"
@@ -177,6 +179,14 @@ type IdentityProvider struct {
 	SignatureMethod         string
 	ValidDuration           *time.Duration
 	ResponseFormTemplate    *template.Template
+
+	// ECDSASignatureDER, if true, encodes the XML signatures this identity provider makes
+	// with an ECDSA key as ASN.1 DER, not as XML Signature 1.1 §6.4.3
+	// requires. Set it only for a peer that runs a version of this module
+	// that does not verify the standard encoding: 0.6.4 and earlier. Either
+	// encoding is always accepted. It does not affect RSA keys, nor
+	// HTTP-Redirect and HTTP-POST-SimpleSign signatures, which are always DER.
+	ECDSASignatureDER bool
 
 	// Clock, if non-nil, is the time source for everything this
 	// IdentityProvider does that depends on the current time: timestamps
@@ -2248,10 +2258,16 @@ func (idp *IdentityProvider) signingContext() (*dsig.SigningContext, error) {
 	// A typed-nil key (for example the *rsa.PrivateKey returned by a failed
 	// x509.ParsePKCS1PrivateKey call) is not == nil but panics when used to
 	// sign, so check for that explicitly and return an error instead.
-	useSigner := !signerutil.IsNil(idp.Signer)
+	signer := idp.Signer
+	useSigner := !signerutil.IsNil(signer)
 	if !useSigner {
-		if key, _ := idp.Key.(crypto.Signer); signerutil.IsNil(key) {
+		key, _ := idp.Key.(crypto.Signer)
+		if signerutil.IsNil(key) {
 			return nil, errors.New("cannot sign: IdentityProvider.Key and IdentityProvider.Signer are both nil or invalid")
+		}
+		// The key store used for Key below holds only RSA keys.
+		if _, ok := key.Public().(*ecdsa.PublicKey); ok {
+			signer, useSigner = key, true
 		}
 	}
 	if idp.Certificate == nil {
@@ -2269,7 +2285,7 @@ func (idp *IdentityProvider) signingContext() (*dsig.SigningContext, error) {
 	var err error
 	// If signer is set, use it instead of the private key.
 	if useSigner {
-		signingContext, err = dsig.NewSigningContext(idp.Signer, certificates)
+		signingContext, err = xmldsig.NewSigningContext(signer, certificates, idp.ECDSASignatureDER)
 		if err != nil {
 			return nil, err
 		}
@@ -2290,7 +2306,7 @@ func (idp *IdentityProvider) signingContext() (*dsig.SigningContext, error) {
 	if signatureMethod == "" {
 		publicKey := idp.Certificate.PublicKey
 		if useSigner {
-			publicKey = idp.Signer.Public()
+			publicKey = signer.Public()
 		}
 		signatureMethod = defaultSignatureMethod(publicKey)
 	}

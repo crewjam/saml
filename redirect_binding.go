@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewjam/saml/internal/xmldsig"
 	"github.com/crewjam/saml/internal/xmlroundtrip"
 
 	"github.com/beevik/etree"
@@ -221,6 +222,11 @@ func decodeDetachedSignature(sigAlg, signature string, enc *base64.Encoding) (x5
 // ignoreExpiry is set, a certificate is only accepted at a time (now) within
 // its validity period.
 func checkDetachedSignature(algorithm x509.SignatureAlgorithm, signedContent, signature []byte, certs []*x509.Certificate, now time.Time, ignoreExpiry bool) error {
+	if xmldsig.IsECDSA(algorithm) {
+		// Accept r||s, the encoding XML Signature uses, as well as DER,
+		// which most implementations use here (see xmldsig.SignDetached).
+		signature = xmldsig.ECDSAToDER(signature)
+	}
 	var lastErr error
 	for _, cert := range certs {
 		if !ignoreExpiry && (now.Before(cert.NotBefore) || now.After(cert.NotAfter)) {
@@ -245,7 +251,7 @@ func checkDetachedSignature(algorithm x509.SignatureAlgorithm, signedContent, si
 // encoded signature, the value of the Signature parameter of the
 // HTTP-Redirect and HTTP-POST-SimpleSign bindings.
 func signDetached(signingContext *dsig.SigningContext, content string) (string, error) {
-	sig, err := signingContext.SignString(content)
+	sig, err := xmldsig.SignDetached(signingContext, content)
 	if err != nil {
 		return "", err
 	}
