@@ -883,7 +883,7 @@ type SPSSODescriptor struct {
 	AuthnRequestsSigned        *bool                       `xml:",attr"`
 	WantAssertionsSigned       *bool                       `xml:",attr"`
 	AssertionConsumerServices  []IndexedEndpoint           `xml:"AssertionConsumerService"`
-	AttributeConsumingServices []AttributeConsumingService `xml:"AttributeConsumingService"`
+	AttributeConsumingServices []AttributeConsumingService `xml:"urn:oasis:names:tc:SAML:2.0:metadata AttributeConsumingService"`
 }
 
 // MarshalXML implements xml.Marshaler
@@ -936,7 +936,7 @@ type AttributeConsumingService struct {
 	IsDefault           *bool                `xml:"isDefault,attr"`
 	ServiceNames        []LocalizedName      `xml:"ServiceName"`
 	ServiceDescriptions []LocalizedName      `xml:"ServiceDescription"`
-	RequestedAttributes []RequestedAttribute `xml:"RequestedAttribute"`
+	RequestedAttributes []RequestedAttribute `xml:"urn:oasis:names:tc:SAML:2.0:metadata RequestedAttribute"`
 }
 
 // UnmarshalXML implements xml.Unmarshaler. As for IndexedEndpoint, the
