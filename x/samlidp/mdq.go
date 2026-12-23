@@ -163,10 +163,13 @@ const maxEntityIDLength = 1024
 // valid; a failed refresh keeps the cached metadata until its validUntil
 // (or WithMaxStale); and fetches of one SP are at least a minute apart, so
 // that a failed lookup, an unknown SP included, is remembered for a
-// minute. At most WithMaxCachedServiceProviders SPs are kept, and as many
-// failed lookups apart from them. Fetched metadata is checked as
-// ParseMetadata checks it: it must describe the SP asked for and not be
-// expired.
+// minute. An error whose message is longer than 4096 bytes is not
+// remembered as it is: later calls in that minute get an error with only
+// the start of the message, which errors.Is and errors.As do not match as
+// they match the error itself. At most WithMaxCachedServiceProviders SPs
+// are kept, and as many failed lookups apart from them. Fetched metadata
+// is checked as ParseMetadata checks it: it must describe the SP asked for
+// and not be expired.
 //
 // MDQ responses are signed: pass WithMetadataSigners with the federation's
 // certificate. Signed metadata must then have a validUntil, so that an old

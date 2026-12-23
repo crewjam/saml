@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,7 +34,8 @@ const RetryInterval = time.Minute
 // its validUntil (or, if it has none, for MaxStale after it was fetched),
 // and the fetch is retried RetryInterval later. When a fetch fails and
 // there is no valid metadata, calls before the retry get its error without
-// fetching again.
+// fetching again; if the message of that error is longer than
+// maxKeptErrorLength, they get an error with only the start of it.
 type Remote struct {
 	// URL is fetched with GET.
 	URL string
@@ -78,8 +80,9 @@ type Remote struct {
 	refreshAt time.Time
 	inflight  *fetch // the fetch in progress, or nil
 
-	// lastErr is the error of the last fetch, if it failed and there was
-	// no valid metadata to fall back on; calls get it until retryAt.
+	// lastErr is what keptError keeps of the error of the last fetch, if
+	// it failed and there was no valid metadata to fall back on; calls get
+	// it until retryAt.
 	lastErr error
 	retryAt time.Time
 }
@@ -194,7 +197,7 @@ func (r *Remote) startFetch(ctx context.Context) *fetch {
 			md, err = r.md, nil
 		default:
 			// Nothing to fall back on: give this error until the retry.
-			r.lastErr = err
+			r.lastErr = keptError(err)
 			r.retryAt = now.Add(r.retryInterval())
 		}
 		r.inflight = nil
@@ -204,6 +207,33 @@ func (r *Remote) startFetch(ctx context.Context) *fetch {
 		close(f.done)
 	}()
 	return f
+}
+
+// maxKeptErrorLength is how long, in bytes, the message of an error may be
+// for a Remote to keep it between fetches as it is. It leaves room for a
+// message that quotes three times an entityID of 1024 characters, which is
+// as long as one may be (saml-core §8.3.6).
+const maxKeptErrorLength = 4096
+
+// keptError returns what a Remote remembers of err, the error of a failed
+// fetch: err itself, unless its message is longer than maxKeptErrorLength,
+// and then a new error with only the start of that message, which does not
+// wrap err.
+//
+// A document that is refused may be repeated, in whole or in part, by the
+// error that refuses it, which is then as large as the document. The
+// remembered error lives as long as its Remote, and x/samlidp's
+// MDQServiceProviders holds one Remote for every failed lookup it
+// remembers. An error that wrapped err would still hold all of it, and so
+// would a substring of its message: the message is formatted into a string
+// of its own.
+func keptError(err error) error {
+	msg := err.Error()
+	if len(msg) <= maxKeptErrorLength {
+		return err
+	}
+	return fmt.Errorf("%s... (%d more bytes)",
+		strings.ToValidUTF8(msg[:maxKeptErrorLength], ""), len(msg)-maxKeptErrorLength)
 }
 
 func (r *Remote) fetch(ctx context.Context) (*saml.EntityDescriptor, error) {

@@ -285,7 +285,10 @@ func parseMetadata(data []byte, o metadataOptions) (*saml.EntityDescriptor, erro
 // a minute apart: when a fetch fails and there is no valid metadata, calls
 // in the next minute get its error without fetching again, and metadata
 // whose cacheDuration has (nearly) run out when it arrives is kept for a
-// minute. WithFetchErrorHandler hears of every failed fetch.
+// minute. An error whose message is longer than 4096 bytes is not kept as
+// it is: those calls get an error with only the start of the message,
+// which errors.Is and errors.As do not match as they match the error
+// itself. WithFetchErrorHandler hears of every failed fetch.
 //
 // Fetched metadata is checked as ParseMetadata checks it, and refused, as
 // a failed fetch, if it is expired. Without WithMetadataSigners,
