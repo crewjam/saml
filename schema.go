@@ -253,19 +253,19 @@ func (r *LogoutRequest) Element() *etree.Element {
 		el.AddChild(r.Issuer.Element())
 	}
 	if r.Signature != nil {
-		el.AddChild(r.Signature)
+		el.AddChild(r.Signature.Copy())
 	}
 	if r.Extensions != nil {
 		el.AddChild(r.Extensions.Copy())
 	}
 	if r.BaseID != nil {
-		el.AddChild(r.BaseID)
+		el.AddChild(r.BaseID.Copy())
 	}
 	if r.NameID != nil {
 		el.AddChild(r.NameID.Element())
 	}
 	if r.EncryptedID != nil {
-		el.AddChild(r.EncryptedID)
+		el.AddChild(r.EncryptedID.Copy())
 	}
 	for _, sessionIndex := range r.AllSessionIndexes() {
 		el.AddChild(sessionIndex.Element())
@@ -390,7 +390,7 @@ func (r *AuthnRequest) Element() *etree.Element {
 		el.AddChild(r.Issuer.Element())
 	}
 	if r.Signature != nil {
-		el.AddChild(r.Signature)
+		el.AddChild(r.Signature.Copy())
 	}
 	if r.Extensions != nil {
 		el.AddChild(r.Extensions.Copy())
@@ -659,7 +659,7 @@ func (r *ArtifactResolve) Element() *etree.Element {
 		// ADFS requires that <Signature> come before <Artifact>.
 		// ref: https://github.com/crewjam/saml/issues/535
 		// ref: https://www.wiktorzychla.com/2017/09/adfs-and-saml2-artifact-binding-woes.html
-		el.AddChild(r.Signature)
+		el.AddChild(r.Signature.Copy())
 	}
 	if r.Extensions != nil {
 		el.AddChild(r.Extensions.Copy())
@@ -778,7 +778,7 @@ func (r *AttributeQuery) Element() *etree.Element {
 		el.AddChild(r.Issuer.Element())
 	}
 	if r.Signature != nil {
-		el.AddChild(r.Signature)
+		el.AddChild(r.Signature.Copy())
 	}
 	if r.Extensions != nil {
 		el.AddChild(r.Extensions.Copy())
@@ -883,7 +883,7 @@ func (r *ArtifactResponse) Element() *etree.Element {
 		el.AddChild(r.Issuer.Element())
 	}
 	if r.Signature != nil {
-		el.AddChild(r.Signature)
+		el.AddChild(r.Signature.Copy())
 	}
 	if r.Extensions != nil {
 		el.AddChild(r.Extensions.Copy())
@@ -994,14 +994,14 @@ func (r *Response) Element() *etree.Element {
 		el.AddChild(r.Issuer.Element())
 	}
 	if r.Signature != nil {
-		el.AddChild(r.Signature)
+		el.AddChild(r.Signature.Copy())
 	}
 	if r.Extensions != nil {
 		el.AddChild(r.Extensions.Copy())
 	}
 	el.AddChild(r.Status.Element())
 	if r.EncryptedAssertion != nil {
-		el.AddChild(r.EncryptedAssertion)
+		el.AddChild(r.EncryptedAssertion.Copy())
 	}
 	if r.Assertion != nil {
 		el.AddChild(r.Assertion.Element())
@@ -1216,7 +1216,7 @@ type StatusDetail struct {
 func (sm StatusDetail) Element() *etree.Element {
 	el := etree.NewElement("samlp:StatusDetail")
 	for _, child := range sm.Children {
-		el.AddChild(child)
+		el.AddChild(child.Copy())
 	}
 	return el
 }
@@ -1380,7 +1380,9 @@ func (a *Assertion) element() *etree.Element {
 	el.CreateAttr("IssueInstant", formatTime(a.IssueInstant))
 	el.AddChild(a.Issuer.Element())
 	if a.Signature != nil {
-		el.AddChild(a.Signature)
+		// Add a copy, not the element itself: AddChild would detach the
+		// Signature from a tree built earlier that may still be unsent.
+		el.AddChild(a.Signature.Copy())
 	}
 	if a.Subject != nil {
 		el.AddChild(a.Subject.Element())
@@ -2523,7 +2525,7 @@ func (r *LogoutResponse) Element() *etree.Element {
 		el.AddChild(r.Issuer.Element())
 	}
 	if r.Signature != nil {
-		el.AddChild(r.Signature)
+		el.AddChild(r.Signature.Copy())
 	}
 	if r.Extensions != nil {
 		el.AddChild(r.Extensions.Copy())
