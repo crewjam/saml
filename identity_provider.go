@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -907,13 +908,35 @@ func (idp *IdentityProvider) DefaultOnError(w http.ResponseWriter, _ *http.Reque
 	http.Error(w, http.StatusText(status), status)
 }
 
-// logf logs to Logger, or to logger.DefaultLogger when Logger is not set.
+// logf formats a message and logs it as a single line to Logger, or to
+// logger.DefaultLogger when Logger is not set.
+//
+// What the IdP logs quotes what it was sent: the error that refuses a message
+// carries pieces of it (the Issuer, the Version, a namespace), and a message
+// can come from anyone. logText keeps a line break in such a piece from
+// starting a second log line, whose whole text the sender would have written.
 func (idp *IdentityProvider) logf(format string, v ...interface{}) {
+	message := logText(fmt.Sprintf(format, v...))
 	if idp.Logger == nil {
-		logger.DefaultLogger.Printf(format, v...)
+		logger.DefaultLogger.Printf("%s", message)
 		return
 	}
-	idp.Logger.Printf(format, v...)
+	idp.Logger.Printf("%s", message)
+}
+
+// logText returns s with every character that %q would escape written as its
+// escape sequence, except the quote and the backslash, which are kept.
+func logText(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if strconv.IsPrint(r) {
+			b.WriteRune(r)
+			continue
+		}
+		quoted := strconv.QuoteRuneToASCII(r)
+		b.WriteString(quoted[1 : len(quoted)-1])
+	}
+	return b.String()
 }
 
 func (idp *IdentityProvider) onError(w http.ResponseWriter, r *http.Request, status int, err error) {
