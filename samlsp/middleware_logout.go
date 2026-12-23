@@ -257,6 +257,16 @@ func (m *Middleware) sloBinding() string {
 // status PartialLogout (saml-core-2.0-os §3.7.3.2): the browser's session
 // has ended, but other copies of it may still be accepted.
 //
+// All of that assumes that the browser sent a session the request names. A
+// browser can hold one without sending it: a SameSite=Lax cookie, which is
+// what a cookie without a SameSite attribute is treated as, is left out of
+// a POST from the IDP's site and of a request in a frame. The session
+// provider is then the only one that can end the sessions, and if it
+// cannot, or fails to, none has ended: the error is passed to OnError,
+// whose response is discarded, and the IDP is answered with Responder, as
+// for the SOAP binding (saml-core-2.0-os §3.7.3.1 has a session participant
+// invalidate the sessions the request names).
+//
 // A POST with Content-Type text/xml is a LogoutRequest sent with the SOAP
 // binding (back-channel single logout, saml-profiles §4.4): the IDP sends it
 // itself, without the browser. It must be signed by the IDP (see
@@ -342,11 +352,22 @@ func (m *Middleware) serveSLOResponse(w http.ResponseWriter, r *http.Request) {
 // A browser without a valid session has nothing to lose, so it is told to
 // delete its cookie anyway, as is one whose session does not implement
 // SessionWithNameID, which cannot be compared.
-func (m *Middleware) browserSessionNamedBy(r *http.Request, req *saml.LogoutRequest) bool {
+//
+// sent reports whether the request came with a valid session at all. A
+// browser that sent none may hold one nevertheless: a SameSite=Lax cookie
+// is left out of a POST made from another site, and of a request in a
+// frame.
+func (m *Middleware) browserSessionNamedBy(r *http.Request, req *saml.LogoutRequest) (named, sent bool) {
 	session, err := m.Session.GetSession(r)
 	if err != nil {
-		return errors.Is(err, ErrNoSession)
+		return errors.Is(err, ErrNoSession), false
 	}
+	return sessionNamedBy(session, req), true
+}
+
+// sessionNamedBy reports whether session is one that req names, by the
+// rules given for browserSessionNamedBy.
+func sessionNamedBy(session Session, req *saml.LogoutRequest) bool {
 	withNameID, ok := session.(SessionWithNameID)
 	if !ok {
 		return true
@@ -378,13 +399,14 @@ func (m *Middleware) serveSLORequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Decide before TerminateSessions, which would revoke the session.
-	if m.browserSessionNamedBy(r, logoutRequest) {
+	named, sent := m.browserSessionNamedBy(r, logoutRequest)
+	if named {
 		if err := m.Session.DeleteSession(w, r); err != nil {
 			m.OnError(w, r, err)
 			return
 		}
 	}
-	status := m.terminateFrontChannelSessions(r, logoutRequest)
+	status := m.terminateFrontChannelSessions(r, logoutRequest, named && sent)
 
 	// The RelayState of the request must be returned unchanged with the
 	// response (saml-bindings-2.0-os sections 3.4.3 and 3.5.3).

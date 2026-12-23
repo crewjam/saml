@@ -116,7 +116,8 @@ func TestLogoutRequestSessionWithEmptySessionIndex(t *testing.T) {
 
 		r := httptest.NewRequest(http.MethodPost, "https://sp.example.com/saml/slo", nil)
 		r.AddCookie(cookie)
-		assert.Check(t, is.Equal(tc.named, lt.m.browserSessionNamedBy(r, logoutRequest)), "%q", tc.sessionIndexes)
+		named, _ := lt.m.browserSessionNamedBy(r, logoutRequest)
+		assert.Check(t, is.Equal(tc.named, named), "%q", tc.sessionIndexes)
 
 		assert.NilError(t, lt.m.Session.(SessionTerminator).TerminateSessions(context.Background(), logoutRequest))
 		_, err := lt.m.Session.GetSession(requestWithCookie(cookie))
