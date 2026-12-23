@@ -185,10 +185,10 @@ func TestSpecProtocol_3_4_1_4_AssertionContents(t *testing.T) {
 // and §3.4.1.1: the SP's AuthnRequest carries the required attributes and an
 // Issuer; it names the ACS by AssertionConsumerServiceURL "typically
 // accompanied by the ProtocolBinding attribute"; ForceAuthn is sent when
-// configured; and since "if the requester wishes to permit the identity
-// provider to establish a new identifier for the principal if none exists,
-// it MUST include this element with the AllowCreate attribute set to
-// \"true\"", NameIDPolicy has AllowCreate="true".
+// configured; and since "Requesters that do not make specific use of this
+// attribute SHOULD generally set it to 'true'", but it "MUST NOT be used"
+// with the transient format (both from erratum E14), NameIDPolicy has
+// AllowCreate="true" except with that format, which is the default.
 func TestSpecProtocol_3_4_1_SPAuthnRequestAttributes(t *testing.T) {
 	test := idpcovNewTest(t)
 	yes := true
@@ -208,7 +208,15 @@ func TestSpecProtocol_3_4_1_SPAuthnRequestAttributes(t *testing.T) {
 	assert.Check(t, is.Equal("true", el.SelectAttrValue("ForceAuthn", "")))
 	policy := el.FindElement("./NameIDPolicy")
 	assert.Assert(t, policy != nil)
-	assert.Check(t, is.Equal("true", policy.SelectAttrValue("AllowCreate", "")))
+	assert.Check(t, is.Equal(string(TransientNameIDFormat), policy.SelectAttrValue("Format", "")))
+	assert.Check(t, policy.SelectAttr("AllowCreate") == nil)
+	for _, format := range []NameIDFormat{PersistentNameIDFormat, EmailAddressNameIDFormat, UnspecifiedNameIDFormat} {
+		sp := test.SP
+		sp.AuthnNameIDFormat = format
+		req, err := sp.MakeAuthenticationRequest(test.IDP.SSOURL.String(), HTTPRedirectBinding, HTTPPostBinding)
+		assert.NilError(t, err)
+		assert.Check(t, is.Equal("true", req.Element().FindElement("./NameIDPolicy").SelectAttrValue("AllowCreate", "")), format)
+	}
 
 	// The IdP parses the same values back.
 	buf, err := xml.Marshal(req)
