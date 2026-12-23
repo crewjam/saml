@@ -623,6 +623,23 @@ func (m *ExtensionElement) UnmarshalXML(d *xml.Decoder, start xml.StartElement) 
 type KeyInfo struct {
 	XMLName  xml.Name `xml:"http://www.w3.org/2000/09/xmldsig# KeyInfo"`
 	X509Data X509Data `xml:"X509Data"`
+
+	// DEREncodedKeyValue is the base64 of the DER encoding of an X.509
+	// SubjectPublicKeyInfo (XML Signature 1.1 §4.5.9). It publishes the keys
+	// of ServiceProvider.ExperimentalMLKEMKeys.
+	DEREncodedKeyValue string `xml:"http://www.w3.org/2009/xmldsig11# DEREncodedKeyValue,omitempty"`
+}
+
+// MarshalXML implements xml.Marshaler. It leaves out an X509Data without
+// certificates, which the schema does not allow, if there is another key.
+func (k KeyInfo) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
+	type Alias KeyInfo
+	if k.DEREncodedKeyValue == "" || len(k.X509Data.X509Certificates) != 0 {
+		return e.EncodeElement(Alias(k), start)
+	}
+	return e.EncodeElement(struct {
+		DEREncodedKeyValue string `xml:"http://www.w3.org/2009/xmldsig11# DEREncodedKeyValue"`
+	}{k.DEREncodedKeyValue}, start)
 }
 
 // X509Data represents the XMLSEC object of the same name

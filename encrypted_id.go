@@ -238,10 +238,11 @@ func decryptWithKeys(encryptedEl *etree.Element, keys []namedDecryptionKey, reci
 
 	// Only the failures of the first EncryptedKey tried are reported, so
 	// that the error says no more than it did when only that one was tried.
-	// Key transport is RSA-OAEP only, which fails the same way for every
-	// wrong key, so trying several keys reveals no more than trying one.
+	// Key transport is RSA-OAEP, which fails the same way for every wrong
+	// key, or ML-KEM, whose content is authenticated, so trying several keys
+	// reveals no more than trying one.
 	//
-	// Once a key has unwrapped the content key, the outcome of decrypting
+	// Once an RSA key has unwrapped the content key, the outcome of decrypting
 	// the EncryptedData with it is final: no other candidate is tried. Were
 	// the search to go on after, say, bad CBC padding but stop after good
 	// padding, each further candidate (an attacker may add several, each
@@ -288,8 +289,8 @@ func encryptedKeyCandidates(encryptedEl, encryptedDataEl *etree.Element, recipie
 
 // decryptElement decrypts encryptedEl, an element with an xenc:EncryptedData
 // child such as saml:EncryptedID, with the IdP's Key, if it is an
-// *rsa.PrivateKey, then with each of DecryptionKeys, and returns the root
-// element of the plaintext.
+// *rsa.PrivateKey, then with each of DecryptionKeys and
+// ExperimentalMLKEMKeys, and returns the root element of the plaintext.
 func (idp *IdentityProvider) decryptElement(encryptedEl *etree.Element) (*etree.Element, error) {
 	keys := make([]namedDecryptionKey, 0, 1+len(idp.DecryptionKeys))
 	if key, ok := idp.Key.(*rsa.PrivateKey); ok && key != nil {
@@ -300,6 +301,7 @@ func (idp *IdentityProvider) decryptElement(encryptedEl *etree.Element) (*etree.
 			keys = append(keys, namedDecryptionKey{fmt.Sprintf("DecryptionKeys[%d]", i), key})
 		}
 	}
+	keys = appendMLKEMKeys(keys, idp.ExperimentalMLKEMKeys)
 	if len(keys) == 0 {
 		return nil, errors.New("the IdentityProvider has no decryption key: Key is not an *rsa.PrivateKey and DecryptionKeys is empty")
 	}

@@ -28,6 +28,7 @@ import (
 	"github.com/crewjam/saml/internal/signerutil"
 	"github.com/crewjam/saml/internal/xmldsig"
 	"github.com/crewjam/saml/internal/xmlroundtrip"
+	"github.com/crewjam/saml/xmlenc"
 )
 
 // SessionParticipant is a service provider that an IdP session was used to
@@ -380,7 +381,9 @@ func (idp *IdentityProvider) sealLogoutNameID(r *http.Request, p pendingParticip
 	if err != nil || encryptedID == nil {
 		return "", err
 	}
-	setX509Certificates(encryptedID, base64.StdEncoding.EncodeToString(cert.Raw), "")
+	if cert != nil {
+		setX509Certificates(encryptedID, base64.StdEncoding.EncodeToString(cert.Raw), "")
+	}
 	doc := etree.NewDocument()
 	doc.SetRoot(encryptedID)
 	return doc.WriteToString()
@@ -390,7 +393,10 @@ func (idp *IdentityProvider) sealLogoutNameID(r *http.Request, p pendingParticip
 // the certificate it is encrypted to, from metadata, the metadata of the
 // participant's service provider.
 func unsealLogoutNameID(encryptedID *etree.Element, metadata *EntityDescriptor) error {
-	cert, _, err := spEncryptionKey(metadata)
+	if encryptedID.FindElement(".//X509Certificate") == nil {
+		return nil // It is encrypted to an ML-KEM key.
+	}
+	cert, _, err := encryptionKey(spKeyDescriptors(metadata))
 	if err != nil {
 		return fmt.Errorf("service provider encryption certificate: %w", err)
 	}
@@ -611,21 +617,21 @@ func (idp *IdentityProvider) encryptLogoutNameID(logoutRequest *LogoutRequest, m
 
 // encryptLogoutIdentifier returns a saml:EncryptedID holding nameID,
 // encrypted to the encryption certificate in metadata, the service
-// provider's metadata, and that certificate. If metadata has no encryption
+// provider's metadata, and that certificate, or nil if it is encrypted to an
+// ML-KEM key (see encryptionRecipient). If metadata has no encryption
 // certificate, it returns nil, nil, nil.
 func (idp *IdentityProvider) encryptLogoutIdentifier(nameID *NameID, metadata *EntityDescriptor) (*etree.Element, *x509.Certificate, error) {
-	cert, methods, err := spEncryptionKey(metadata)
+	encrypter, cert, err := idp.AlgorithmPolicy.encryptionRecipient(spKeyDescriptors(metadata), func(methods []EncryptionMethod) (xmlenc.Encrypter, error) {
+		if idp.LogoutNameIDEncrypter == nil && idp.LogoutNameIDEncrypterFunc != nil {
+			return idp.LogoutNameIDEncrypterFunc(slices.Clone(methods))
+		}
+		return identifierEncrypter(idp.LogoutNameIDEncrypter, methods, idp.AlgorithmPolicy), nil
+	})
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("service provider encryption certificate: %w", err)
-	}
-	encrypter := identifierEncrypter(idp.LogoutNameIDEncrypter, methods, idp.AlgorithmPolicy)
-	if idp.LogoutNameIDEncrypter == nil && idp.LogoutNameIDEncrypterFunc != nil {
-		if encrypter, err = idp.LogoutNameIDEncrypterFunc(slices.Clone(methods)); err != nil {
-			return nil, nil, err
-		}
 	}
 	encryptedID, err := encryptIdentifier(nameID.Element(), cert, encrypterWithRand(encrypter, idp.Rand), idp.AlgorithmPolicy)
 	if err != nil {
@@ -634,15 +640,14 @@ func (idp *IdentityProvider) encryptLogoutIdentifier(nameID *NameID, metadata *E
 	return encryptedID, cert, nil
 }
 
-// spEncryptionKey returns the encryption certificate in metadata, a service
-// provider's metadata, and the EncryptionMethods listed for it (see
-// encryptionKey).
-func spEncryptionKey(metadata *EntityDescriptor) (*x509.Certificate, []EncryptionMethod, error) {
+// spKeyDescriptors returns the KeyDescriptors in metadata, a service
+// provider's metadata.
+func spKeyDescriptors(metadata *EntityDescriptor) []KeyDescriptor {
 	var keyDescriptors []KeyDescriptor
 	for _, spssoDescriptor := range metadata.SPSSODescriptors {
 		keyDescriptors = append(keyDescriptors, spssoDescriptor.KeyDescriptors...)
 	}
-	return encryptionKey(keyDescriptors)
+	return keyDescriptors
 }
 
 // logoutRequestEndpoint returns the SingleLogoutService of a service

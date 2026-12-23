@@ -91,6 +91,27 @@ type AlgorithmPolicy struct {
 	// servers refuse URLs over 8 KB. An IdentityProvider with an ML-DSA key
 	// needs LogoutStateKey for logouts that go through the browser.
 	AllowExperimentalMLDSA bool
+
+	// AllowExperimentalMLKEM enables encryption with ML-KEM (FIPS 203), a
+	// post-quantum algorithm. Assertions and NameIDs are then encrypted to
+	// the ML-KEM key that a peer's metadata publishes, if any, in preference
+	// to its certificate and to a configured Encrypter. What a peer
+	// encrypts, attributes included, is decrypted with the
+	// ExperimentalMLKEMKeys of the ServiceProvider or IdentityProvider.
+	// KeyTransports, KeyTransportDigests and BlockCiphers, if not nil, must
+	// list xmlenc.MLKEM768Algorithm or xmlenc.MLKEM1024Algorithm, SHA-384
+	// and AES-256-GCM.
+	//
+	// It is experimental, and probably interoperates only with this version
+	// of this package: the Internet-Draft it is based on is incomplete, and
+	// the format will change without support for this one. See xmlenc.MLKEM.
+	// Use it only where you control both sides, and upgrade them together.
+	//
+	// The ciphertexts are large: an IdentityProvider that sets
+	// EncryptLogoutNameID must set LogoutStateKey too. Without it, the
+	// cookie of a logout through the browser has no room for a NameID
+	// encrypted with ML-KEM-1024, and the service provider is not logged out.
+	AllowExperimentalMLKEM bool
 }
 
 // The experimental signature methods for ML-DSA keys. See
@@ -414,6 +435,16 @@ func (p *AlgorithmPolicy) checkEncrypted(el *etree.Element) error {
 		}
 	}
 	for _, keyEl := range el.FindElements(".//EncryptedKey") {
+		if algorithm := encryptionAlgorithm(keyEl); algorithm == xmlenc.MLKEM768Algorithm || algorithm == xmlenc.MLKEM1024Algorithm {
+			// If ML-KEM is not enabled, there is no key to decrypt this
+			// with, but there may be one for another EncryptedKey.
+			if p.AllowExperimentalMLKEM {
+				if err := p.checkMLKEM(algorithm); err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		// Both are SHA-1 when they are not stated (XML Encryption 1.1 §5.5.2).
 		digest, mgfDigest := xmlenc.SHA1.Algorithm(), xmlenc.SHA1.Algorithm()
 		if digestEl := keyEl.FindElement("./EncryptionMethod/DigestMethod"); digestEl != nil {
@@ -443,10 +474,13 @@ func encryptionAlgorithm(el *etree.Element) string {
 }
 
 // encrypt encrypts plaintext to cert with encrypter, if p allows the key of
-// cert and the algorithms that encrypter turns out to use.
+// cert and the algorithms that encrypter turns out to use. cert is nil if
+// encrypter does not need it (see encryptionRecipient).
 func (p *AlgorithmPolicy) encrypt(encrypter xmlenc.Encrypter, cert *x509.Certificate, plaintext []byte) (*etree.Element, error) {
-	if err := p.CheckPublicKey(cert.PublicKey); err != nil {
-		return nil, fmt.Errorf("cannot encrypt to the certificate: %w", err)
+	if cert != nil {
+		if err := p.CheckPublicKey(cert.PublicKey); err != nil {
+			return nil, fmt.Errorf("cannot encrypt to the certificate: %w", err)
+		}
 	}
 	encryptedData, err := encrypter.Encrypt(cert, plaintext, nil)
 	if err != nil {
@@ -520,15 +554,22 @@ func (p *AlgorithmPolicy) encryptionMethods(methods []EncryptionMethod) []Encryp
 // decryptionKeys returns those of keys that p allows, or an error if it
 // allows none.
 func (p *AlgorithmPolicy) decryptionKeys(keys []namedDecryptionKey) ([]namedDecryptionKey, error) {
-	if p == nil {
-		return keys, nil
-	}
 	allowed := make([]namedDecryptionKey, 0, len(keys))
 	var refused []error
 	for _, k := range keys {
 		// Keys that cannot decrypt are reported when they are used.
 		if key, ok := k.key.(*rsa.PrivateKey); ok && key != nil {
 			if err := p.CheckPublicKey(&key.PublicKey); err != nil {
+				refused = append(refused, fmt.Errorf("%s: %w", k.name, err))
+				continue
+			}
+		}
+		if key, ok := k.key.(crypto.Decapsulator); ok {
+			algorithm, err := xmlenc.MLKEMAlgorithm(key.Encapsulator())
+			if err == nil {
+				err = p.checkMLKEM(algorithm)
+			}
+			if err != nil {
 				refused = append(refused, fmt.Errorf("%s: %w", k.name, err))
 				continue
 			}

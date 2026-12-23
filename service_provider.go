@@ -123,6 +123,16 @@ type ServiceProvider struct {
 	// the metadata.
 	DecryptionKeys []*rsa.PrivateKey
 
+	// ExperimentalMLKEMKeys are ML-KEM private keys, such as an
+	// *mlkem.DecapsulationKey1024, that decrypt encrypted assertions too.
+	// The metadata publishes the public key of the first, beside the
+	// certificate for encryption; the others are for key rotation. They are
+	// used only if AlgorithmPolicy.AllowExperimentalMLKEM is set, which says
+	// what is experimental. Keep a certificate for encryption in the
+	// metadata as well: an identity provider that does not know ML-KEM may
+	// otherwise send assertions that are not encrypted.
+	ExperimentalMLKEMKeys []crypto.Decapsulator
+
 	// KeyOnlySigns, if true, keeps Key to signing: when EncryptionKey is
 	// unset, Key does not decrypt assertions, and Certificate is not
 	// advertised in the metadata for encryption. Encrypted assertions are
@@ -796,6 +806,8 @@ func (sp *ServiceProvider) Metadata() *EntityDescriptor {
 			})),
 		})
 	}
+
+	keyDescriptors = append(keyDescriptors, sp.AlgorithmPolicy.mlkemKeyDescriptors(sp.ExperimentalMLKEMKeys)...)
 
 	if sp.Certificate != nil {
 		if sp.signsMessages() {
@@ -2288,6 +2300,7 @@ func (sp *ServiceProvider) decryptElement(encryptedEl *etree.Element) (*etree.El
 	for i, k := range sp.DecryptionKeys {
 		keys = append(keys, namedDecryptionKey{fmt.Sprintf("DecryptionKeys[%d]", i), k})
 	}
+	keys = appendMLKEMKeys(keys, sp.ExperimentalMLKEMKeys)
 	return decryptWithKeys(encryptedEl, keys, sp.entityID(), sp.AlgorithmPolicy)
 }
 
@@ -2323,7 +2336,13 @@ func decryptWithKey(decryptionKey interface{}, encryptedEl, encryptedKeyEl, encr
 		plaintext, err = xmlenc.Decrypt(decryptionKey, encryptedDataEl)
 		return plaintext, false, err
 	}
-	key, err := xmlenc.Decrypt(decryptionKey, encryptedKeyEl)
+	mlkemKey, isMLKEM := decryptionKey.(crypto.Decapsulator)
+	var key []byte
+	if isMLKEM {
+		key, err = xmlenc.DecryptMLKEMKey(mlkemKey, encryptedKeyEl)
+	} else {
+		key, err = xmlenc.Decrypt(decryptionKey, encryptedKeyEl)
+	}
 	if err != nil {
 		if encryptedKeyEl.Parent() == encryptedEl {
 			return nil, false, classify(fmt.Errorf("failed to decrypt key from response: %w", err), ErrDecryptionFailed)
@@ -2345,7 +2364,10 @@ func decryptWithKey(decryptionKey interface{}, encryptedEl, encryptedKeyEl, encr
 		}
 	}
 	plaintext, err = xmlenc.Decrypt(key, encryptedDataEl)
-	return plaintext, true, err
+	// ML-KEM unwraps something with any key, so trying the next one must
+	// stay possible. This is no padding oracle: the EncryptedData uses
+	// AES-GCM, as DecryptMLKEMKey checked.
+	return plaintext, !isMLKEM, err
 }
 
 func (sp *ServiceProvider) parseAssertion(assertionEl *etree.Element, possibleRequestIDs []string, now time.Time, signatureRequirement signatureRequirement) (*Assertion, error) {
@@ -3450,11 +3472,11 @@ func (sp *ServiceProvider) EncryptLogoutRequestNameID(req *LogoutRequest) error 
 	if req.NameID == nil {
 		return classify(errors.New("cannot encrypt the NameID of a LogoutRequest that has none"), ErrMissingElement)
 	}
-	cert, methods, err := sp.getIDPEncryptionCert()
+	encrypter, cert, err := sp.idpEncryptionRecipient()
 	if err != nil {
 		return err
 	}
-	encryptedID, err := encryptIdentifier(req.NameID.Element(), cert, encrypterWithRand(identifierEncrypter(sp.LogoutNameIDEncrypter, methods, sp.AlgorithmPolicy), sp.Rand), sp.AlgorithmPolicy)
+	encryptedID, err := encryptIdentifier(req.NameID.Element(), cert, encrypterWithRand(encrypter, sp.Rand), sp.AlgorithmPolicy)
 	if err != nil {
 		return fmt.Errorf("cannot encrypt NameID: %w", err)
 	}
@@ -3463,10 +3485,11 @@ func (sp *ServiceProvider) EncryptLogoutRequestNameID(req *LogoutRequest) error 
 	return nil
 }
 
-// getIDPEncryptionCert returns the IDP certificate to encrypt to, and the
-// EncryptionMethods listed with it: the first one in the IDP SSO descriptors
-// whose use is "encryption", or else the first one whose use is unspecified.
-func (sp *ServiceProvider) getIDPEncryptionCert() (*x509.Certificate, []EncryptionMethod, error) {
+// idpEncryptionRecipient returns how to encrypt a NameID to the IDP (see
+// encryptionRecipient). The certificate is the first one in the IDP SSO
+// descriptors whose use is "encryption", or else the first one whose use is
+// unspecified.
+func (sp *ServiceProvider) idpEncryptionRecipient() (xmlenc.Encrypter, *x509.Certificate, error) {
 	if sp.IDPMetadata == nil {
 		return nil, nil, classify(errors.New("no IDP metadata"), ErrMissingElement)
 	}
@@ -3474,14 +3497,16 @@ func (sp *ServiceProvider) getIDPEncryptionCert() (*x509.Certificate, []Encrypti
 	for _, idpSSODescriptor := range sp.IDPMetadata.IDPSSODescriptors {
 		keyDescriptors = append(keyDescriptors, idpSSODescriptor.KeyDescriptors...)
 	}
-	cert, methods, err := encryptionKey(keyDescriptors)
+	encrypter, cert, err := sp.AlgorithmPolicy.encryptionRecipient(keyDescriptors, func(methods []EncryptionMethod) (xmlenc.Encrypter, error) {
+		return identifierEncrypter(sp.LogoutNameIDEncrypter, methods, sp.AlgorithmPolicy), nil
+	})
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, classify(errors.New("cannot find an encryption certificate in the IDP SSO descriptor"), ErrMissingElement)
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("IDP encryption certificate: %w", err)
 	}
-	return cert, methods, nil
+	return encrypter, cert, nil
 }
 
 // MakeRedirectLogoutRequest creates a SAML LogoutRequest using the

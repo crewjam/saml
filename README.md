@@ -393,6 +393,21 @@ policy := &saml.AlgorithmPolicy{MinRSAKeySize: 2048, AllowExperimentalMLDSA: tru
 
 Then use a `*mldsa.PrivateKey` and its certificate as the signing key. The identifiers come from an individual Internet-Draft, [draft-eastlake-rfc9231bis-xmlsec-uris-12](https://www.ietf.org/archive/id/draft-eastlake-rfc9231bis-xmlsec-uris-12.txt), and may change; if they do, this package follows without supporting the old ones. Few other implementations support them yet. Prefer the HTTP-POST binding, since an ML-DSA-87 signature adds more than 6 KB to a redirect URL. An ML-DSA key cannot be used to encrypt, so service providers still need an RSA key for that. An identity provider with an ML-DSA key also needs `LogoutStateKey` for logouts that go through the browser. The sessions of the older package `samlsp` need an RSA or ECDSA key.
 
+#### Experimental: ML-KEM encryption
+
+Assertions and NameIDs can be encrypted with ML-KEM (FIPS 203), and encrypted attributes decrypted, so that a message recorded today cannot be decrypted by a future quantum computer. It is off unless both sides allow it:
+
+```golang
+policy := &saml.AlgorithmPolicy{MinRSAKeySize: 2048, AllowExperimentalMLKEM: true}
+key, err := mlkem.GenerateKey1024()
+sp, err := samlsp.New(entityID, metadata,
+	samlsp.WithEncryptionKey(rsaKey, rsaCert), // for identity providers without ML-KEM
+	samlsp.WithExperimentalMLKEMKeys(key),
+	samlsp.WithAlgorithmPolicy(policy))
+```
+
+The SP metadata then publishes the ML-KEM key beside the certificate, and an identity provider built with this package whose policy allows ML-KEM encrypts to it. **Expect it to work only between two parties that use the same version of this package.** The draft above names the algorithms but does not yet say how the content key is derived, so this package fills the gap itself: see `xmlenc.MLKEM` for the exact format. It will change to match the draft without supporting the old format, so upgrade both sides together. An identity provider that sets `EncryptLogoutNameID` must also set `LogoutStateKey`, as an ML-KEM-1024 ciphertext does not fit in its logout cookie.
+
 When no signature method is configured, it is the first one that the peer's metadata lists ([Metadata Profile for Algorithm Support](https://docs.oasis-open.org/security/saml/Post2.0/sstc-saml-metadata-algsupport-v1.0-cs01.html)) that suits the key, or else SHA-256, SHA-384 for a P-384 key and SHA-512 for a P-521 key. Set `PublishAlgorithms` to list the accepted algorithms in your own metadata; `x/samlsp` and `x/samlidp` do.
 
 ECDSA signatures in XML are sent as ASN.1 DER by default, which XML Signature does not allow: it requires the concatenation of r and s. The default is kept because DER is the only encoding that versions 0.6.5 and earlier, other users of goxmldsig, and ruby-saml verify. Implementations that follow XML Signature, such as libxmlsec and the one in Java, refuse it. To conform, set `ServiceProvider.ECDSASignatureEncoding` or `IdentityProvider.ECDSASignatureEncoding` to `ECDSASignatureXMLDSig`, or choose for each service provider with `IdentityProvider.ECDSASignatureEncodingFor`. Both encodings are always accepted. A later version may change the default. ECDSA signatures of the HTTP-Redirect and HTTP-POST-SimpleSign bindings, whose encoding the bindings do not specify, are sent as DER, as OpenSAML does, and accepted in either encoding.
