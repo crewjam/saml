@@ -90,8 +90,14 @@ func (c JWTSessionCodec) New(assertion *saml.Assertion) (Session, error) {
 		}
 	}
 
-	// add SessionIndex to claims Attributes
+	// add SessionIndex to claims Attributes. The attribute is optional
+	// (saml-core §2.7.2), and a statement that has none adds no value: an
+	// empty one would pass for a SessionIndex shared with the user's other
+	// sessions.
 	for _, authnStatement := range assertion.AuthnStatements {
+		if authnStatement.SessionIndex == "" {
+			continue
+		}
 		claims.Attributes[claimNameSessionIndex] = append(claims.Attributes[claimNameSessionIndex],
 			authnStatement.SessionIndex)
 	}

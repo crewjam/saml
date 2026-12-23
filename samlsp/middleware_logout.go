@@ -92,13 +92,11 @@ func (m *Middleware) HandleStartLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	nameID := sessionWithNameID.GetNameID()
 	var opts []saml.LogoutRequestOption
-	var sessionIndexes []string
-	if sa, ok := session.(SessionWithAttributes); ok {
-		// The session keeps the SessionIndex of every AuthnStatement of the
-		// assertion; the request lists them all (saml-core-2.0-os §3.7.1).
-		if sessionIndexes = sa.GetAttributes()[claimNameSessionIndex]; len(sessionIndexes) > 0 {
-			opts = append(opts, saml.WithSessionIndexes(sessionIndexes...))
-		}
+	// The session keeps the SessionIndex of every AuthnStatement of the
+	// assertion; the request lists them all (saml-core-2.0-os §3.7.1).
+	sessionIndexes := sessionIndexesOf(session)
+	if len(sessionIndexes) > 0 {
+		opts = append(opts, saml.WithSessionIndexes(sessionIndexes...))
 	}
 	m.revokeLoggedOutSession(r, nameID, sessionIndexes)
 
@@ -360,11 +358,7 @@ func (m *Middleware) browserSessionNamedBy(r *http.Request, req *saml.LogoutRequ
 	if len(requested) == 0 {
 		return true
 	}
-	withAttributes, ok := session.(SessionWithAttributes)
-	if !ok {
-		return true
-	}
-	held := withAttributes.GetAttributes()[claimNameSessionIndex]
+	held := sessionIndexesOf(session)
 	if len(held) == 0 {
 		return true
 	}
