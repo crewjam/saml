@@ -518,6 +518,7 @@ func (m *Middleware) CreateSessionFromAssertion(w http.ResponseWriter, r *http.R
 		m.OnError(w, r, err)
 		return
 	}
+	m.setLogoutSubject(w, r, assertion)
 
 	if replay != nil {
 		form, err := replayForm(replay.URI, replay.Form, m.scriptNonce(r))

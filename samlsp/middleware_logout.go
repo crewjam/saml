@@ -11,6 +11,9 @@ import (
 
 // SessionWithNameID is a session that knows the SAML NameID of the user it
 // belongs to. HandleStartLogout needs it to tell the IDP whose session to end.
+// ServeSLO needs it to tell whether a LogoutRequest names the browser's
+// session; for a session without it, the Middleware keeps a cookie of its own
+// for that, set at login and sent only to the SLO endpoint.
 type SessionWithNameID interface {
 	Session
 	GetNameID() string
@@ -349,9 +352,15 @@ func (m *Middleware) serveSLOResponse(w http.ResponseWriter, r *http.Request) {
 // delivering browser holds would let them log anyone out, so a session that
 // names another principal is kept.
 //
+// A session that does not implement SessionWithNameID is compared by the
+// cookie that CreateSessionFromAssertion set beside it (see
+// logoutSubjectCookiePrefix).
+//
 // A browser without a valid session has nothing to lose, so it is told to
-// delete its cookie anyway, as is one whose session does not implement
-// SessionWithNameID, which cannot be compared.
+// delete its cookie anyway. So is one whose session cannot be compared
+// because that cookie is missing too, as for a session made by an earlier
+// version or not from an assertion: a user whom the IdP logs out must not
+// stay logged in.
 //
 // sent reports whether the request came with a valid session at all. A
 // browser that sent none may hold one nevertheless: a SameSite=Lax cookie
@@ -361,6 +370,11 @@ func (m *Middleware) browserSessionNamedBy(r *http.Request, req *saml.LogoutRequ
 	session, err := m.Session.GetSession(r)
 	if err != nil {
 		return errors.Is(err, ErrNoSession), false
+	}
+	if _, ok := session.(SessionWithNameID); !ok {
+		if named, known := m.logoutSubjectNamedBy(r, req); known {
+			return named, true
+		}
 	}
 	return sessionNamedBy(session, req), true
 }
@@ -405,6 +419,7 @@ func (m *Middleware) serveSLORequest(w http.ResponseWriter, r *http.Request) {
 			m.OnError(w, r, err)
 			return
 		}
+		m.clearLogoutSubject(w, r)
 	}
 	status := m.terminateFrontChannelSessions(r, logoutRequest, named && sent)
 
