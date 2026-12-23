@@ -51,6 +51,7 @@ func (f metadataOptionFunc) applyMetadata(o *metadataOptions) { f(o) }
 
 type metadataOptions struct {
 	entityID        string
+	signed          bool // set by WithMetadataSigners, even when it is given no certificate
 	certs           []*x509.Certificate
 	client          *http.Client
 	refreshInterval time.Duration
@@ -72,9 +73,14 @@ func WithIdentityProviderEntityID(entityID string) MetadataOption {
 // XML signature by one of certs, made without SHA-1. Use it whenever the metadata comes over a
 // channel that is not otherwise trusted. With it, RemoteMetadata and
 // MDQMetadata also fetch from plain http URLs, since the signature, not
-// the channel, then vouches for the metadata.
+// the channel, then vouches for the metadata. An empty list of
+// certificates does not switch the check off: no signature can be valid
+// then, so every metadata document is refused.
 func WithMetadataSigners(certs ...*x509.Certificate) MetadataOption {
-	return metadataOptionFunc(func(o *metadataOptions) { o.certs = append(o.certs, certs...) })
+	return metadataOptionFunc(func(o *metadataOptions) {
+		o.signed = true
+		o.certs = append(o.certs, certs...)
+	})
 }
 
 // HTTPClientOption is the option that WithHTTPClient returns. It is both an
@@ -244,7 +250,7 @@ func newMetadataOptions(opts []MetadataOption) metadataOptions {
 }
 
 func parseMetadata(data []byte, o metadataOptions) (*saml.EntityDescriptor, error) {
-	if len(o.certs) > 0 {
+	if o.signed {
 		signed, err := saml.VerifyMetadataSignatureRejectSHA1(data, o.certs)
 		if err != nil {
 			return nil, err
@@ -313,7 +319,7 @@ func parseMetadata(data []byte, o metadataOptions) (*saml.EntityDescriptor, erro
 // one with each Config, so that its cache is kept too.
 func RemoteMetadata(metadataURL string, opts ...MetadataOption) MetadataFunc {
 	o := newMetadataOptions(opts)
-	if len(o.certs) > 0 && o.entityID == "" {
+	if o.signed && o.entityID == "" {
 		err := errors.New("samlsp: RemoteMetadata with WithMetadataSigners needs WithIdentityProviderEntityID, so that another entity signed by the same signers is not accepted in place of the IdP")
 		return func(context.Context) (*saml.EntityDescriptor, error) { return nil, err }
 	}
@@ -351,7 +357,7 @@ func newRemote(metadataURL string, o metadataOptions) *samlmd.Remote {
 			return md, err
 		},
 		Roles:           samlmd.IDPRoles,
-		Signed:          len(o.certs) > 0,
+		Signed:          o.signed,
 		Client:          o.client,
 		Accept:          o.accept,
 		MaxSize:         o.maxSize,

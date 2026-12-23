@@ -125,6 +125,7 @@ func (f metadataOptionFunc) applyMetadata(o *metadataOptions) { f(o) }
 
 type metadataOptions struct {
 	entityID string
+	signed   bool // set by WithMetadataSigners, even when it is given no certificate
 	certs    []*x509.Certificate
 	clock    *dsig.Clock
 
@@ -148,9 +149,14 @@ func WithServiceProviderEntityID(entityID string) MetadataOption {
 
 // WithMetadataSigners makes metadata acceptable only if it carries a valid
 // XML signature by one of certs, made without SHA-1. Use it whenever the metadata comes over a
-// channel that is not otherwise trusted.
+// channel that is not otherwise trusted. An empty list of certificates
+// does not switch the check off: no signature can be valid then, so every
+// metadata document is refused.
 func WithMetadataSigners(certs ...*x509.Certificate) MetadataOption {
-	return metadataOptionFunc(func(o *metadataOptions) { o.certs = append(o.certs, certs...) })
+	return metadataOptionFunc(func(o *metadataOptions) {
+		o.signed = true
+		o.certs = append(o.certs, certs...)
+	})
 }
 
 // ParseMetadata parses service provider metadata, for an application that
@@ -183,7 +189,7 @@ func ParseMetadata(data []byte, opts ...MetadataOption) (*saml.EntityDescriptor,
 }
 
 func parseMetadata(data []byte, o metadataOptions) (*saml.EntityDescriptor, error) {
-	if len(o.certs) > 0 {
+	if o.signed {
 		signed, err := saml.VerifyMetadataSignatureRejectSHA1(data, o.certs)
 		if err != nil {
 			return nil, err

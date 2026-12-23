@@ -390,7 +390,7 @@ func (c *mdqCache) newRemote(entityID string) *samlmd.Remote {
 			return md, nil
 		},
 		Roles:           samlmd.SPRoles,
-		Signed:          len(o.certs) > 0,
+		Signed:          o.signed,
 		Client:          o.client,
 		Accept:          "application/samlmetadata+xml",
 		MaxSize:         o.maxSize,
