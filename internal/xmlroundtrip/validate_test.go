@@ -102,3 +102,33 @@ func BenchmarkValidate(b *testing.B) {
 		}
 	}
 }
+
+// encoding/xml reads the xml prefix as XMLNamespace whatever a document
+// declares, while etree honours the declaration (GHSA-3xwx-r95w-v3mv), so
+// Validate refuses the declarations Namespaces in XML 1.0, section 3, forbids.
+func TestValidateRejectsReservedNamespaceDeclarations(t *testing.T) {
+	for _, doc := range []string{
+		`<a xmlns:xml="urn:evil"><xml:b/></a>`,
+		`<a><b xmlns:xml="urn:oasis:names:tc:SAML:2.0:assertion"/></a>`,
+		`<a xmlns:xml=""/>`,
+		`<a xmlns:xmlns="urn:evil"/>`,
+		`<a xmlns:xmlns="http://www.w3.org/2000/xmlns/"/>`,
+		`<a xmlns:x="http://www.w3.org/XML/1998/namespace"/>`,
+		`<a xmlns:x="http://www.w3.org/2000/xmlns/"/>`,
+		`<a xmlns="http://www.w3.org/XML/1998/namespace"/>`,
+		`<a xmlns="http://www.w3.org/2000/xmlns/"/>`,
+	} {
+		err := Validate([]byte(doc))
+		assert.Check(t, errors.Is(err, ErrReservedNamespace), "%s: %v", doc, err)
+	}
+}
+
+func TestValidateAcceptsXMLPrefixBoundToXMLNamespace(t *testing.T) {
+	for _, doc := range []string{
+		`<a xmlns:xml="http://www.w3.org/XML/1998/namespace" xml:lang="en"/>`,
+		`<a xml:lang="en"><xml:b/></a>`,
+		`<a xmlns=""/>`,
+	} {
+		assert.Check(t, Validate([]byte(doc)), "%s", doc)
+	}
+}

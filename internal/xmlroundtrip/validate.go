@@ -82,6 +82,44 @@ const MaxNamespacesInScope = 64
 // seconds.
 const MaxAttributes = 128
 
+// ErrReservedNamespace reports a namespace declaration that Namespaces in
+// XML 1.0, section 3, forbids: the xml prefix bound to a namespace other than
+// XMLNamespace, the xmlns prefix declared at all, or another prefix (or the
+// default namespace) bound to XMLNamespace or XMLNSNamespace.
+//
+// encoding/xml always reads the xml prefix as XMLNamespace, whatever a
+// document declares, while etree honours the declaration, so the two would
+// put an element such as <xml:Assertion xmlns:xml="..."> in different
+// namespaces.
+var ErrReservedNamespace = errors.New("xml: declaration of a reserved namespace prefix or name")
+
+// XMLNamespace and XMLNSNamespace are the namespaces bound to the reserved
+// xml and xmlns prefixes.
+const (
+	XMLNamespace   = "http://www.w3.org/XML/1998/namespace"
+	XMLNSNamespace = "http://www.w3.org/2000/xmlns/"
+)
+
+// checkReservedNamespaceDeclaration returns ErrReservedNamespace if attr,
+// a namespace declaration, is one Namespaces in XML 1.0 forbids.
+func checkReservedNamespaceDeclaration(attr xml.Attr) error {
+	prefix := ""
+	if attr.Name.Space == "xmlns" {
+		prefix = attr.Name.Local
+	}
+	switch {
+	case prefix == "xml":
+		if attr.Value != XMLNamespace {
+			return ErrReservedNamespace
+		}
+	case prefix == "xmlns":
+		return ErrReservedNamespace
+	case attr.Value == XMLNamespace || attr.Value == XMLNSNamespace:
+		return ErrReservedNamespace
+	}
+	return nil
+}
+
 // ErrTooDeep, ErrTooManyNamespaces and ErrTooManyAttributes report a
 // document over MaxDepth, MaxNamespacesInScope or MaxAttributes.
 var (
@@ -93,8 +131,9 @@ var (
 // Validate returns an error if any token of data does not survive a round
 // trip through encoding/xml unchanged, or if data nests elements more than
 // MaxDepth deep, has more than MaxNamespacesInScope namespace declarations
-// in scope at an element, or has an element with more than MaxAttributes
-// attributes. It does not check that data is well-formed beyond what
+// in scope at an element, has an element with more than MaxAttributes
+// attributes, or declares a reserved namespace (see ErrReservedNamespace).
+// It does not check that data is well-formed beyond what
 // encoding/xml's tokenizer requires.
 func Validate(data []byte) error {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
@@ -121,11 +160,15 @@ func Validate(data []byte) error {
 			for _, attr := range t.Attr {
 				if attr.Name.Space == "xmlns" || (attr.Name.Space == "" && attr.Name.Local == "xmlns") {
 					n++
+					if err == nil {
+						err = checkReservedNamespaceDeclaration(attr)
+					}
 				}
 			}
 			declared = append(declared, n)
 			inScope += n
 			switch {
+			case err != nil:
 			case len(declared) > MaxDepth:
 				err = ErrTooDeep
 			case inScope > MaxNamespacesInScope:
