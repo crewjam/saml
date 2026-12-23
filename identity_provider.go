@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/beevik/etree"
 	dsig "github.com/russellhaering/goxmldsig"
@@ -1928,9 +1929,17 @@ const canonicalizerPrefixList = ""
 // An Assertion that cannot be canonicalized is not issued: MakeAssertionEl
 // returns the error of Assertion.CanonicalElement. That is the case when the
 // XML of an attribute value uses a namespace prefix that nothing declares.
+//
+// Nor is one issued when one of its strings, the NameID or an attribute's
+// value for instance, is not valid UTF-8 or holds a character that XML does
+// not allow (XML 1.0 §2.2): such a string cannot be written as it is, and
+// would be signed and issued as a different one.
 func (req *IdpAuthnRequest) MakeAssertionEl() error {
 	if req.Assertion == nil {
 		return errors.New("the request has no assertion: call MakeAssertion first")
+	}
+	if err := checkXMLChars(req.Assertion.element()); err != nil {
+		return fmt.Errorf("cannot issue the assertion: %w", err)
 	}
 	signingContext, err := req.signingContext()
 	if err != nil {
@@ -1994,6 +2003,48 @@ func (req *IdpAuthnRequest) MakeAssertionEl() error {
 	req.AssertionEl = encryptedAssertionEl
 
 	return nil
+}
+
+// checkXMLChars returns an error if el, or any element below it, has an
+// attribute value or text that is not valid UTF-8 or that holds a character
+// XML does not allow (XML 1.0 §2.2). When etree writes a tree, it puts
+// U+FFFD where such a byte or character was, and does so alike in the
+// canonical form that is signed and in the document that is sent: two
+// strings that differ only in those places, such as the NameIDs of two
+// users, would leave the IdP as the same string.
+func checkXMLChars(el *etree.Element) error {
+	for _, attr := range el.Attr {
+		if !isXMLChars(attr.Value) {
+			return fmt.Errorf("the %s attribute of %s is not valid UTF-8 or has a character that XML does not allow", attr.FullKey(), el.FullTag())
+		}
+	}
+	for _, child := range el.Child {
+		switch child := child.(type) {
+		case *etree.Element:
+			if err := checkXMLChars(child); err != nil {
+				return err
+			}
+		case *etree.CharData:
+			if !isXMLChars(child.Data) {
+				return fmt.Errorf("the text of %s is not valid UTF-8 or has a character that XML does not allow", el.FullTag())
+			}
+		}
+	}
+	return nil
+}
+
+// isXMLChars reports whether s is valid UTF-8 made only of characters that
+// an XML document may hold (XML 1.0 §2.2).
+func isXMLChars(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || r == 0xFFFE || r == 0xFFFF {
+			return false
+		}
+	}
+	return true
 }
 
 // requestsEncryptedNameID reports whether the request's NameIDPolicy asks
