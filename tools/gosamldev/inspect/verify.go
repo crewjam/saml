@@ -12,6 +12,8 @@ import (
 
 	"github.com/beevik/etree"
 	dsig "github.com/russellhaering/goxmldsig"
+
+	"github.com/crewjam/saml/internal/xmldsig"
 )
 
 // Check is the outcome of checking a signature with some certificates.
@@ -195,7 +197,7 @@ func checkXML(el *etree.Element, certs []*x509.Certificate) *Check {
 		// Check the signature itself, whatever the time: whether the
 		// certificate has expired is reported separately.
 		ctx.Clock = dsig.NewFakeClockAt(cert.NotBefore.Add(cert.NotAfter.Sub(cert.NotBefore) / 2))
-		if _, err := ctx.Validate(detach(el)); err != nil {
+		if _, err := xmldsig.Validate(ctx, detach(el)); err != nil {
 			lastErr = err
 			continue
 		}
@@ -220,6 +222,9 @@ func checkDetached(d *detached, certs []*x509.Certificate) *Check {
 	}
 	if len(certs) == 0 {
 		return &Check{Error: "no certificate to check with"}
+	}
+	if xmldsig.IsECDSA(alg) {
+		sig = xmldsig.ECDSAToDER(sig)
 	}
 	var lastErr error
 	for _, cert := range certs {

@@ -30,6 +30,7 @@ import (
 	dsig "github.com/russellhaering/goxmldsig"
 	"github.com/russellhaering/goxmldsig/etreeutils"
 
+	"github.com/crewjam/saml/internal/xmldsig"
 	"github.com/crewjam/saml/internal/xmlroundtrip"
 
 	"github.com/crewjam/saml/internal/signerutil"
@@ -71,6 +72,10 @@ type SignedElementVerifier interface {
 //
 // Can be implemented in order to override ServiceProvider's default
 // way of verifying signatures.
+//
+// The element is passed as it was received. An ECDSA SignatureValue in it is
+// encoded either as ASN.1 DER or, as XML Signature 1.1 §6.4.3 requires, as
+// r||s. dsig's ValidationContext.Validate verifies only DER.
 type SignatureVerifier interface {
 	VerifySignature(validationContext *dsig.ValidationContext, el *etree.Element) error
 }
@@ -291,6 +296,12 @@ type ServiceProvider struct {
 	// (saml-profiles §4.4.3.1 and §4.4.3.4). If empty, SignatureMethod is
 	// used for them too. It takes the same values as SignatureMethod.
 	LogoutSignatureMethod string
+
+	// ECDSASignatureEncoding is the encoding of the XML signatures this
+	// service provider makes with an ECDSA key. The default,
+	// ASN.1 DER, does not conform to XML Signature 1.1 §6.4.3; set it to
+	// ECDSASignatureXMLDSig for that, if the peer verifies it.
+	ECDSASignatureEncoding ECDSASignatureEncoding
 
 	// SignMetadata, if true, asks that the SP metadata be published with an
 	// enveloped XML signature made with Key; samlsp.Middleware.ServeMetadata
@@ -1221,6 +1232,10 @@ func (sp *ServiceProvider) SignEntityDescriptor(ed *EntityDescriptor) (*etree.El
 }
 
 // GetSigningContext returns a dsig.SigningContext initialized based on the Service Provider's configuration
+//
+// With an ECDSA key, ECDSASignatureEncoding applies to what SignString
+// returns too. To sign for the HTTP-Redirect binding, use
+// RedirectBindingURL.
 func GetSigningContext(sp *ServiceProvider) (*dsig.SigningContext, error) {
 	return sp.signingContext(sp.SignatureMethod)
 }
@@ -1310,7 +1325,7 @@ func (sp *ServiceProvider) signingContext(signatureMethod string) (*dsig.Signing
 	if err != nil {
 		return nil, err
 	}
-	signingContext, err := dsig.NewSigningContext(sp.Key, chain)
+	signingContext, err := xmldsig.NewSigningContext(sp.Key, chain, xmldsig.ECDSAEncoding(sp.ECDSASignatureEncoding))
 	if err != nil {
 		return nil, err
 	}
@@ -3055,7 +3070,7 @@ func validatedWithEachCert(base *dsig.ValidationContext, certs []*x509.Certifica
 		ctx.IdAttribute = base.IdAttribute
 		ctx.Clock = base.Clock
 		var signed *etree.Element
-		if signed, err = ctx.Validate(el); err == nil {
+		if signed, err = xmldsig.Validate(ctx, el); err == nil {
 			return signed, nil
 		}
 	}
@@ -3202,7 +3217,7 @@ func (sp *ServiceProvider) validateSignatureUnclassified(el *etree.Element, meta
 		return withSignature(signed, sigCopy, sigIndex), nil
 	}
 
-	signed, err := validationContext.Validate(el)
+	signed, err := xmldsig.Validate(validationContext, el)
 	if err != nil {
 		err = fmt.Errorf("cannot validate signature on %s: %w", tag, err)
 		if kind := classifyCertificate(el, certs, validationContext.Clock.Now()); kind != nil {
