@@ -550,4 +550,44 @@ func TestMakeSOAPLogoutRequest(t *testing.T) {
 		assert.Check(t, req.NameID == nil)
 		assert.Check(t, req.EncryptedID != nil)
 	})
+	// The request goes where the IdP's metadata says, and that may be
+	// another IdP that trusts this service provider, so the NameID has to
+	// say which IdP's user it names.
+	t.Run("NameQualifier", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			nameQualifier string
+			wantErr       string
+		}{
+			{name: "omitted"},
+			{name: "the IdP", nameQualifier: spcovIDPEntityID},
+			{
+				name:          "another IdP",
+				nameQualifier: "https://other-idp.example.com/metadata",
+				wantErr:       "the NameQualifier of the NameID is not the entity ID of the IdP",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				e := spcovSetup(t)
+				e.sp.IDPMetadata.IDPSSODescriptors[0].SingleLogoutServices = []Endpoint{{Binding: SOAPBinding, Location: soapLogoutIDPLocation}}
+				nameID := NameID{
+					Format:          string(EmailAddressNameIDFormat),
+					NameQualifier:   tc.nameQualifier,
+					SPNameQualifier: "https://sp.example.com/saml/metadata",
+					Value:           "alice@example.com",
+				}
+				req, err := e.sp.MakeSOAPLogoutRequest(nameID)
+				if tc.wantErr != "" {
+					assert.Check(t, is.ErrorContains(err, tc.wantErr))
+					assert.Check(t, req == nil)
+					return
+				}
+				assert.NilError(t, err)
+				want := nameID
+				want.NameQualifier = spcovIDPEntityID
+				assert.Check(t, is.DeepEqual(*req.NameID, want))
+				assert.Check(t, req.Signature != nil)
+			})
+		}
+	})
 }
