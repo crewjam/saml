@@ -196,6 +196,13 @@ type AdditionalMetadataLocation struct {
 	Value     string `xml:",chardata"`
 }
 
+// UnmarshalXML implements xml.Unmarshaler. It reads only unqualified
+// attributes (see unqualifiedAttributes).
+func (m *AdditionalMetadataLocation) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type Alias AdditionalMetadataLocation
+	return d.DecodeElement((*Alias)(m), unqualifiedAttributes(start))
+}
+
 // MarshalXML implements xml.Marshaler
 func (m EntityDescriptor) MarshalXML(e *xml.Encoder, _ xml.StartElement) error {
 	// validUntil is optional (saml-metadata-2.0-os §2.3.2). A zero ValidUntil
@@ -372,6 +379,13 @@ type ContactPerson struct {
 	TelephoneNumbers []string    `xml:"TelephoneNumber"`
 }
 
+// UnmarshalXML implements xml.Unmarshaler. It reads only unqualified
+// attributes (see unqualifiedAttributes).
+func (m *ContactPerson) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type Alias ContactPerson
+	return d.DecodeElement((*Alias)(m), unqualifiedAttributes(start))
+}
+
 // RoleDescriptor represents the SAML element RoleDescriptor.
 //
 // See http://docs.oasis-open.org/security/saml/v2.0/saml-metadata-2.0-os.pdf §2.4.1
@@ -441,12 +455,26 @@ type KeyDescriptor struct {
 	EncryptionMethods []EncryptionMethod `xml:"EncryptionMethod"`
 }
 
+// UnmarshalXML implements xml.Unmarshaler. It reads only unqualified
+// attributes (see unqualifiedAttributes).
+func (m *KeyDescriptor) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type Alias KeyDescriptor
+	return d.DecodeElement((*Alias)(m), unqualifiedAttributes(start))
+}
+
 // EncryptionMethod represents the XMLSEC object of the same name
 type EncryptionMethod struct {
 	Algorithm string `xml:"Algorithm,attr"`
 	// KeySize is the optional xenc:KeySize child, which states the key size
 	// in bits for algorithms that allow more than one.
 	KeySize *int `xml:"http://www.w3.org/2001/04/xmlenc# KeySize,omitempty"`
+}
+
+// UnmarshalXML implements xml.Unmarshaler. It reads only unqualified
+// attributes (see unqualifiedAttributes).
+func (m *EncryptionMethod) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type Alias EncryptionMethod
+	return d.DecodeElement((*Alias)(m), unqualifiedAttributes(start))
 }
 
 // AlgSupportNamespace is the namespace of the SAML V2.0 Metadata Profile for
@@ -492,6 +520,13 @@ type SigningMethod struct {
 	MaxKeySize int      `xml:"MaxKeySize,attr,omitempty"`
 }
 
+// UnmarshalXML implements xml.Unmarshaler. It reads only unqualified
+// attributes (see unqualifiedAttributes).
+func (m *SigningMethod) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type Alias SigningMethod
+	return d.DecodeElement((*Alias)(m), unqualifiedAttributes(start))
+}
+
 // DigestMethod represents the alg:DigestMethod element: an XML Signature
 // digest algorithm the entity supports.
 //
@@ -499,6 +534,13 @@ type SigningMethod struct {
 type DigestMethod struct {
 	XMLName   xml.Name `xml:"urn:oasis:names:tc:SAML:metadata:algsupport DigestMethod"`
 	Algorithm string   `xml:"Algorithm,attr"`
+}
+
+// UnmarshalXML implements xml.Unmarshaler. It reads only unqualified
+// attributes (see unqualifiedAttributes).
+func (m *DigestMethod) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type Alias DigestMethod
+	return d.DecodeElement((*Alias)(m), unqualifiedAttributes(start))
 }
 
 // ShibbolethMetadataNamespace is the namespace of the Shibboleth metadata
@@ -516,6 +558,13 @@ type ShibbolethScope struct {
 	XMLName xml.Name `xml:"urn:mace:shibboleth:metadata:1.0 Scope"`
 	Regexp  bool     `xml:"regexp,attr"`
 	Value   string   `xml:",chardata"`
+}
+
+// UnmarshalXML implements xml.Unmarshaler. It reads only unqualified
+// attributes (see unqualifiedAttributes).
+func (m *ShibbolethScope) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type Alias ShibbolethScope
+	return d.DecodeElement((*Alias)(m), unqualifiedAttributes(start))
 }
 
 // ExtensionElement is a generic XML element, used for extension elements
@@ -924,6 +973,13 @@ func checkIndexAttr(start xml.StartElement) error {
 type RequestedAttribute struct {
 	Attribute
 	IsRequired *bool `xml:"isRequired,attr"`
+}
+
+// UnmarshalXML implements xml.Unmarshaler. It reads only unqualified
+// attributes (see unqualifiedAttributes).
+func (m *RequestedAttribute) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type Alias RequestedAttribute
+	return d.DecodeElement((*Alias)(m), unqualifiedAttributes(start))
 }
 
 // AuthnAuthorityDescriptor represents the SAML AuthnAuthorityDescriptor object.

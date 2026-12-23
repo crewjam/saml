@@ -488,6 +488,14 @@ type Issuer struct {
 	Value           string   `xml:",chardata"`
 }
 
+// UnmarshalXML implements xml.Unmarshaler. As ArtifactResolve does, it
+// reads only unqualified attributes, so that xmlns:Format is not read as
+// the Format.
+func (a *Issuer) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type Alias Issuer
+	return d.DecodeElement((*Alias)(a), unqualifiedAttributes(start))
+}
+
 // Element returns an etree.Element representing the object in XML form.
 func (a *Issuer) Element() *etree.Element {
 	el := etree.NewElement("saml:Issuer")
@@ -695,7 +703,10 @@ func (r ArtifactResolve) MarshalXML(e *xml.Encoder, _ xml.StartElement) error {
 	return e.Encode(aux)
 }
 
-// UnmarshalXML implements xml.Unmarshaler
+// UnmarshalXML implements xml.Unmarshaler. It reads only unqualified
+// attributes: the artifact bindings read an ArtifactResolve with plain
+// xml.Unmarshal, not through sanitizeAttributesForUnmarshal, and
+// xmlns:Destination would otherwise be read as the Destination.
 func (r *ArtifactResolve) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	type Alias ArtifactResolve
 	aux := &struct {
@@ -706,7 +717,7 @@ func (r *ArtifactResolve) UnmarshalXML(d *xml.Decoder, start xml.StartElement) e
 	}{
 		Alias: (*Alias)(r),
 	}
-	if err := d.DecodeElement(&aux, &start); err != nil {
+	if err := d.DecodeElement(&aux, unqualifiedAttributes(start)); err != nil {
 		return err
 	}
 	r.Signature = (*etree.Element)(aux.Signature)
