@@ -2472,10 +2472,10 @@ func (a *AttributeValue) Element() *etree.Element {
 	if a.XML != "" {
 		doc := etree.NewDocument()
 		if err := doc.ReadFromString(a.XML); err == nil {
-			for _, child := range doc.Child {
-				if child, ok := child.(*etree.Element); ok {
-					el.AddChild(child)
-				}
+			// AddChild takes each child out of doc.Child as it moves it,
+			// so walk the copy that ChildElements returns, not doc.Child.
+			for _, child := range doc.ChildElements() {
+				el.AddChild(child)
 			}
 		}
 	}
