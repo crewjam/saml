@@ -241,7 +241,8 @@ func (sp *ServiceProvider) postSOAP(ctx context.Context, location string, envelo
 //   - it has Conditions that are currently valid and an AudienceRestriction
 //     naming this service provider (or passes ValidateAudienceRestriction),
 //     and, with RejectUnknownConditions, no condition this package does not
-//     understand (or passes ValidateUnknownConditions);
+//     understand (or passes ValidateUnknownConditions) and, unless
+//     ReplayCache is set, no OneTimeUse;
 //   - any SubjectConfirmationData is currently valid, and, if it has an
 //     InResponseTo, is InResponseTo query.ID.
 //
@@ -534,6 +535,9 @@ func (sp *ServiceProvider) validateAttributeQueryAssertion(assertion *Assertion,
 		return classify(errors.New("assertion Conditions is expired"), ErrExpired)
 	}
 	if err := sp.validateUnknownConditions(assertion); err != nil {
+		return err
+	}
+	if err := sp.validateOneTimeUse(assertion); err != nil {
 		return err
 	}
 	return sp.validateAudienceRestriction(assertion)
