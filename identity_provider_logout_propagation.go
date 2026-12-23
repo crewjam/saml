@@ -620,13 +620,13 @@ func (idp *IdentityProvider) encryptLogoutIdentifier(nameID *NameID, metadata *E
 	if err != nil {
 		return nil, nil, fmt.Errorf("service provider encryption certificate: %w", err)
 	}
-	encrypter := identifierEncrypter(idp.LogoutNameIDEncrypter, methods)
+	encrypter := identifierEncrypter(idp.LogoutNameIDEncrypter, methods, idp.AlgorithmPolicy)
 	if idp.LogoutNameIDEncrypter == nil && idp.LogoutNameIDEncrypterFunc != nil {
 		if encrypter, err = idp.LogoutNameIDEncrypterFunc(slices.Clone(methods)); err != nil {
 			return nil, nil, err
 		}
 	}
-	encryptedID, err := encryptIdentifier(nameID.Element(), cert, encrypterWithRand(encrypter, idp.Rand))
+	encryptedID, err := encryptIdentifier(nameID.Element(), cert, encrypterWithRand(encrypter, idp.Rand), idp.AlgorithmPolicy)
 	if err != nil {
 		return nil, nil, fmt.Errorf("cannot encrypt NameID: %w", err)
 	}
@@ -915,17 +915,17 @@ func (idp *IdentityProvider) ValidateLogoutResponse(r *http.Request, serviceProv
 	if err := idp.checkSPMetadataNotExpired(metadata); err != nil {
 		return nil, err
 	}
-	certs, err := spSigningCerts(metadata)
+	certs, err := idp.signaturePolicy().signingCerts(spSigningCerts(metadata))
 	if err != nil {
 		return nil, err
 	}
 	switch {
 	case simpleSign != nil:
-		err = checkSigAlgNotSHA1(idp.RejectSHA1Signatures, simpleSign.SigAlg)
+		err = idp.signaturePolicy().checkSigAlg(simpleSign.SigAlg)
 	case redirectMessage != nil && redirectMessage.SignedContent != nil:
-		err = checkSigAlgNotSHA1(idp.RejectSHA1Signatures, redirectMessage.SigAlg)
+		err = idp.signaturePolicy().checkSigAlg(redirectMessage.SigAlg)
 	default:
-		err = checkEnvelopedSignatureNotSHA1(idp.RejectSHA1Signatures, doc.Root())
+		err = idp.signaturePolicy().checkEnvelopedSignature(doc.Root())
 	}
 	if err != nil {
 		return nil, fmt.Errorf("logout response from %s: %w", serviceProviderID, err)
@@ -933,7 +933,7 @@ func (idp *IdentityProvider) ValidateLogoutResponse(r *http.Request, serviceProv
 	var signed *etree.Element
 	switch {
 	case simpleSign != nil:
-		err = checkSPSimpleSignSignature(idp.RejectSHA1Signatures, simpleSign, metadata, idp.now())
+		err = checkSPSimpleSignSignature(idp.signaturePolicy(), simpleSign, metadata, idp.now())
 	case redirectMessage != nil && redirectMessage.SignedContent != nil:
 		err = checkRedirectBindingSignature(redirectMessage, func() ([]*x509.Certificate, error) { return certs, nil }, idp.now(), true)
 	default:

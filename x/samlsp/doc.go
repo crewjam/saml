@@ -134,6 +134,9 @@
 // each), one could otherwise read what another encrypted, even in AES-GCM.
 // Give an IdP that needs AES-CBC a key of its own; see WithIdentityProvider.
 //
+// RSA keys smaller than 2048 bits are refused too, to verify and to sign.
+// WithAlgorithmPolicy changes that, and can limit the algorithms further.
+//
 // # Replay protection
 //
 // ParseResponse accepts each assertion and each resolved artifact only

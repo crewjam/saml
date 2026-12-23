@@ -189,10 +189,12 @@ func (sp *ServiceProvider) redirectBindingCerts() ([]*x509.Certificate, error) {
 // verifyRedirectBindingSignature checks the query string signature of an
 // HTTP-Redirect binding message against the IDP's signing certificates.
 func (sp *ServiceProvider) verifyRedirectBindingSignature(m *redirectBindingMessage) error {
-	if err := checkSigAlgNotSHA1(sp.RejectSHA1Signatures, m.SigAlg); err != nil {
+	if err := sp.signaturePolicy().checkSigAlg(m.SigAlg); err != nil {
 		return err
 	}
-	return checkRedirectBindingSignature(m, sp.redirectBindingCerts, sp.dsigClock().Now(), sp.IgnoreCertificateExpiry)
+	return checkRedirectBindingSignature(m, func() ([]*x509.Certificate, error) {
+		return sp.signaturePolicy().signingCerts(sp.redirectBindingCerts())
+	}, sp.dsigClock().Now(), sp.IgnoreCertificateExpiry)
 }
 
 // checkRedirectBindingSignature checks the query string signature of an

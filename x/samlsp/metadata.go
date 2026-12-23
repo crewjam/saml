@@ -61,6 +61,7 @@ type metadataOptions struct {
 	maxSize         int64
 	onFetchError    func(error)
 	clock           *dsig.Clock
+	algorithmPolicy *saml.AlgorithmPolicy
 	accept          string
 }
 
@@ -243,6 +244,7 @@ func newMetadataOptions(opts []MetadataOption) metadataOptions {
 		refreshInterval: DefaultMetadataRefreshInterval,
 		maxStale:        DefaultMetadataMaxStale,
 		maxSize:         DefaultMaxMetadataSize,
+		algorithmPolicy: defaultAlgorithmPolicy(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -254,7 +256,7 @@ func newMetadataOptions(opts []MetadataOption) metadataOptions {
 
 func parseMetadata(data []byte, o metadataOptions) (*saml.EntityDescriptor, error) {
 	if o.signed {
-		signed, err := saml.VerifyMetadataSignatureRejectSHA1(data, o.certs)
+		signed, err := saml.VerifyMetadataSignatureWithPolicy(data, o.certs, o.algorithmPolicy)
 		if err != nil {
 			return nil, err
 		}

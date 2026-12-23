@@ -176,7 +176,7 @@ func parseSimpleSignRequest(req *http.Request, messageParam string) (*simpleSign
 // certificates. If a SignatureVerifier is set the signature is refused, just
 // as on HTTP-Redirect (see errSignatureVerifierDetached).
 func (sp *ServiceProvider) verifySimpleSignSignature(m *simpleSignMessage) error {
-	if err := checkSigAlgNotSHA1(sp.RejectSHA1Signatures, m.SigAlg); err != nil {
+	if err := sp.signaturePolicy().checkSigAlg(m.SigAlg); err != nil {
 		return err
 	}
 	algorithm, signature, err := decodeDetachedSignature(m.SigAlg, m.Signature, simpleSignBase64)
@@ -184,7 +184,7 @@ func (sp *ServiceProvider) verifySimpleSignSignature(m *simpleSignMessage) error
 		return err
 	}
 
-	certs, err := sp.simpleSignCerts(m)
+	certs, err := sp.signaturePolicy().signingCerts(sp.simpleSignCerts(m))
 	if err != nil {
 		return fmt.Errorf("cannot validate signature: %w", err)
 	}

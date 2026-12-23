@@ -259,9 +259,9 @@ func (o *spMetadataOptions) check() error {
 // copies that share nothing with o: md is handed to the WithMetadata
 // hooks and to the caller of Config.Metadata, who are free to change it,
 // and a change to md must not reach the Config, from which every later
-// document is made. rejectCBC leaves the CBC ciphers out of the methods of
-// the next encryption keys, as in those of the current one.
-func (o *spMetadataOptions) apply(md *saml.EntityDescriptor, rejectCBC bool) {
+// document is made. describes is the SP that md describes: the next
+// encryption keys list only the methods it accepts, as the current one does.
+func (o *spMetadataOptions) apply(md *saml.EntityDescriptor, describes *saml.ServiceProvider) {
 	sp := &md.SPSSODescriptors[0]
 	for _, svc := range o.attributeServices {
 		sp.AttributeConsumingServices = append(sp.AttributeConsumingServices, cloneAttributeConsumingService(svc))
@@ -286,7 +286,12 @@ func (o *spMetadataOptions) apply(md *saml.EntityDescriptor, rejectCBC bool) {
 	for _, cert := range o.nextEncryptionCerts {
 		// Let package saml describe the key, so that it offers the same
 		// encryption methods as that of WithEncryptionKey.
-		desc := (&saml.ServiceProvider{EncryptionCertificate: cert, KeyOnlySigns: true, RejectCBCEncryption: rejectCBC}).Metadata()
+		desc := (&saml.ServiceProvider{
+			EncryptionCertificate: cert,
+			KeyOnlySigns:          true,
+			RejectCBCEncryption:   describes.RejectCBCEncryption,
+			AlgorithmPolicy:       describes.AlgorithmPolicy,
+		}).Metadata()
 		for _, kd := range desc.SPSSODescriptors[0].KeyDescriptors {
 			if kd.Use == "encryption" {
 				addKeyDescriptor(sp, kd)

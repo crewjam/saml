@@ -61,10 +61,10 @@ func (req *IdpAuthnRequest) verifySignature() error {
 // verifyRedirectSignature checks the query string signature of a request
 // received with the HTTP-Redirect binding.
 func (req *IdpAuthnRequest) verifyRedirectSignature() error {
-	if err := checkSigAlgNotSHA1(req.IDP.RejectSHA1Signatures, req.redirectMessage.SigAlg); err != nil {
+	if err := req.IDP.signaturePolicy().checkSigAlg(req.redirectMessage.SigAlg); err != nil {
 		return err
 	}
-	certs, err := spSigningCerts(req.ServiceProviderMetadata)
+	certs, err := req.IDP.signaturePolicy().signingCerts(spSigningCerts(req.ServiceProviderMetadata))
 	if err != nil {
 		return err
 	}
@@ -85,10 +85,10 @@ func (req *IdpAuthnRequest) verifyEnvelopedSignature() error {
 	if root == nil {
 		return classify(errors.New("cannot parse authn request: no root element"), ErrMalformedMessage)
 	}
-	if err := checkEnvelopedSignatureNotSHA1(req.IDP.RejectSHA1Signatures, root); err != nil {
+	if err := req.IDP.signaturePolicy().checkEnvelopedSignature(root); err != nil {
 		return err
 	}
-	certs, err := spSigningCerts(req.ServiceProviderMetadata)
+	certs, err := req.IDP.signaturePolicy().signingCerts(spSigningCerts(req.ServiceProviderMetadata))
 	if err != nil {
 		return err
 	}

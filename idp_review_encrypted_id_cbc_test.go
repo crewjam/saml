@@ -22,7 +22,7 @@ func (test *sloTest) cipherEncryptedIDLogoutRequest(t *testing.T, blockCipher xm
 	encrypter.BlockCipher = blockCipher
 
 	req := test.logoutRequest()
-	encryptedID, err := encryptIdentifier(req.NameID.Element(), test.IDP.Certificate, encrypter)
+	encryptedID, err := encryptIdentifier(req.NameID.Element(), test.IDP.Certificate, encrypter, nil)
 	assert.NilError(t, err)
 	if tamper {
 		// The ciphertext starts with the IV (CBC) or the nonce (GCM).

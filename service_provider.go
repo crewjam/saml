@@ -297,6 +297,13 @@ type ServiceProvider struct {
 	// used for them too. It takes the same values as SignatureMethod.
 	LogoutSignatureMethod string
 
+	// AlgorithmPolicy, if set, limits the algorithms and key sizes of the
+	// signatures and encryption this service provider accepts and makes. See
+	// CNSA1AlgorithmPolicy for a strict one. With a SignatureVerifier,
+	// which may use keys of its own, only the algorithms of the signatures
+	// it verifies are limited, not its keys.
+	AlgorithmPolicy *AlgorithmPolicy
+
 	// ECDSASignatureEncoding is the encoding of the XML signatures this
 	// service provider makes with an ECDSA key. The default,
 	// ASN.1 DER, does not conform to XML Signature 1.1 §6.4.3; set it to
@@ -770,7 +777,7 @@ func (sp *ServiceProvider) Metadata() *EntityDescriptor {
 			// about the plaintext from whether it decrypts to valid XML. CBC
 			// stays listed for IdPs that cannot use GCM, except when
 			// RejectCBCEncryption would refuse it anyway.
-			EncryptionMethods: slices.DeleteFunc([]EncryptionMethod{
+			EncryptionMethods: sp.AlgorithmPolicy.encryptionMethods(slices.DeleteFunc([]EncryptionMethod{
 				{Algorithm: xmlenc.AES256GCM.Algorithm()},
 				{Algorithm: xmlenc.AES128GCM.Algorithm()},
 				{Algorithm: xmlenc.AES192GCM.Algorithm()},
@@ -781,7 +788,7 @@ func (sp *ServiceProvider) Metadata() *EntityDescriptor {
 				{Algorithm: "http://www.w3.org/2009/xmlenc11#rsa-oaep"},
 			}, func(method EncryptionMethod) bool {
 				return sp.RejectCBCEncryption && cbcAlgorithms[method.Algorithm]
-			}),
+			})),
 		})
 	}
 
@@ -1222,7 +1229,7 @@ func (sp *ServiceProvider) SignedMetadata() (*etree.Element, error) {
 func (sp *ServiceProvider) SignEntityDescriptor(ed *EntityDescriptor) (*etree.Element, error) {
 	signatureMethod := sp.SignatureMethod
 	if signatureMethod == "" && !signerutil.IsNil(sp.Key) {
-		signatureMethod = defaultSignatureMethod(sp.Key.Public())
+		signatureMethod = sp.AlgorithmPolicy.DefaultSignatureMethod(sp.Key.Public())
 	}
 	signingContext, err := sp.signingContext(signatureMethod)
 	if err != nil {
@@ -1320,6 +1327,10 @@ func (sp *ServiceProvider) signingContext(signatureMethod string) (*dsig.Signing
 		return nil, fmt.Errorf("invalid signing method %s", signatureMethod)
 	}
 
+	if err := sp.AlgorithmPolicy.CheckSigner(pubKey, signatureMethod); err != nil {
+		return nil, fmt.Errorf("cannot sign: %w", err)
+	}
+
 	keyStore := dsig.TLSCertKeyStore(keyPair)
 	chain, err := keyStore.GetChain()
 	if err != nil {
@@ -1343,7 +1354,7 @@ func (sp *ServiceProvider) signingContext(signatureMethod string) (*dsig.Signing
 func (sp *ServiceProvider) SignArtifactResolve(req *ArtifactResolve) error {
 	signatureMethod := sp.SignatureMethod
 	if signatureMethod == "" && !signerutil.IsNil(sp.Key) {
-		signatureMethod = defaultSignatureMethod(sp.Key.Public())
+		signatureMethod = sp.AlgorithmPolicy.DefaultSignatureMethod(sp.Key.Public())
 	}
 	signingContext, err := sp.signingContext(signatureMethod)
 	if err != nil {
@@ -2258,7 +2269,7 @@ func (sp *ServiceProvider) decryptElement(encryptedEl *etree.Element) (*etree.El
 	for i, k := range sp.DecryptionKeys {
 		keys = append(keys, namedDecryptionKey{fmt.Sprintf("DecryptionKeys[%d]", i), k})
 	}
-	return decryptWithKeys(encryptedEl, keys, sp.entityID())
+	return decryptWithKeys(encryptedEl, keys, sp.entityID(), sp.AlgorithmPolicy)
 }
 
 // parsePlaintext parses the plaintext of a decrypted element and returns its
@@ -3126,11 +3137,11 @@ func (sp *ServiceProvider) validateSignatureUnclassified(el *etree.Element, meta
 	if sigEl == nil {
 		return nil, errSignatureElementNotPresent
 	}
-	if err := checkXMLSignatureNotSHA1(sp.RejectSHA1Signatures, sigEl); err != nil {
+	if err := sp.signaturePolicy().checkXMLSignature(sigEl); err != nil {
 		return nil, fmt.Errorf("cannot validate signature on %s: %w", el.Tag, err)
 	}
 
-	certs, err := sp.signatureVerificationCerts(el, metadataCerts)
+	certs, err := sp.signaturePolicy().signingCerts(sp.signatureVerificationCerts(el, metadataCerts))
 	if err != nil {
 		return nil, err
 	}
@@ -3424,7 +3435,7 @@ func (sp *ServiceProvider) EncryptLogoutRequestNameID(req *LogoutRequest) error 
 	if err != nil {
 		return err
 	}
-	encryptedID, err := encryptIdentifier(req.NameID.Element(), cert, encrypterWithRand(identifierEncrypter(sp.LogoutNameIDEncrypter, methods), sp.Rand))
+	encryptedID, err := encryptIdentifier(req.NameID.Element(), cert, encrypterWithRand(identifierEncrypter(sp.LogoutNameIDEncrypter, methods, sp.AlgorithmPolicy), sp.Rand), sp.AlgorithmPolicy)
 	if err != nil {
 		return fmt.Errorf("cannot encrypt NameID: %w", err)
 	}

@@ -29,17 +29,25 @@ const metadataNamespace = "urn:oasis:names:tc:SAML:2.0:metadata"
 // validity periods are not checked, as for other certificates taken from
 // metadata, and neither are the metadata's validUntil and cacheDuration.
 func VerifyMetadataSignature(data []byte, certs []*x509.Certificate) ([]byte, error) {
-	return verifyMetadataSignature(data, certs, false)
+	return verifyMetadataSignature(data, certs, signaturePolicy{})
 }
 
 // VerifyMetadataSignatureRejectSHA1 is VerifyMetadataSignature, except that
 // it also refuses a signature whose SignatureMethod or DigestMethod is
 // based on SHA-1, with an error that matches ErrUnsupported.
 func VerifyMetadataSignatureRejectSHA1(data []byte, certs []*x509.Certificate) ([]byte, error) {
-	return verifyMetadataSignature(data, certs, true)
+	return verifyMetadataSignature(data, certs, signaturePolicy{rejectSHA1: true})
 }
 
-func verifyMetadataSignature(data []byte, certs []*x509.Certificate, rejectSHA1 bool) ([]byte, error) {
+// VerifyMetadataSignatureWithPolicy is VerifyMetadataSignatureRejectSHA1,
+// except that it also refuses a signature that uses an algorithm, or was
+// made with a key, that policy does not allow, with an error that matches
+// ErrUnsupported.
+func VerifyMetadataSignatureWithPolicy(data []byte, certs []*x509.Certificate, policy *AlgorithmPolicy) ([]byte, error) {
+	return verifyMetadataSignature(data, certs, signaturePolicy{rejectSHA1: true, algorithms: policy})
+}
+
+func verifyMetadataSignature(data []byte, certs []*x509.Certificate, policy signaturePolicy) ([]byte, error) {
 	if len(certs) == 0 {
 		return nil, errors.New("cannot verify metadata signature: no certificate to verify it with")
 	}
@@ -69,7 +77,11 @@ func verifyMetadataSignature(data []byte, certs []*x509.Certificate, rejectSHA1 
 		return nil, classify(fmt.Errorf("expected an EntityDescriptor or EntitiesDescriptor in %s, not %s", metadataNamespace, root.Tag), ErrMalformedMessage)
 	}
 
-	if err := checkEnvelopedSignatureNotSHA1(rejectSHA1, root); err != nil {
+	if err := policy.checkEnvelopedSignature(root); err != nil {
+		return nil, classify(fmt.Errorf("cannot validate signature on %s: %w", root.Tag, err), ErrInvalidSignature)
+	}
+	certs, err = policy.signingCerts(certs, nil)
+	if err != nil {
 		return nil, classify(fmt.Errorf("cannot validate signature on %s: %w", root.Tag, err), ErrInvalidSignature)
 	}
 	signed, err := verifiedEnvelopedElement(root, certs, nil)

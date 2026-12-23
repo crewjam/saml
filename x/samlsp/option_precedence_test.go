@@ -35,6 +35,7 @@ func parseIDPInitiated(t *testing.T, opts []samlsp.Option, respOpts ...samlsp.Re
 		samlsp.WithACSURL(fx.acsURL),
 		samlsp.WithSigningKey(key, cert),
 		samlsp.WithClock(dsig.NewFakeClockAt(fx.now)),
+		samlsp.WithAlgorithmPolicy(nil), // The fixtures' SP key has 1024 bits.
 	}, opts...)
 	cfg, err := samlsp.New(fx.entityID, samlsp.StaticMetadataBytes(coreTestdata(t, fx.metadata)), opts...)
 	if err != nil {

@@ -92,8 +92,9 @@ func resolveLogoutRequestNameID(req *LogoutRequest, decrypt func(*etree.Element)
 
 // encryptIdentifier returns a saml:EncryptedID holding identifier, a
 // saml:NameID or saml:BaseID element, encrypted to cert with encrypter.
-// identifier is not modified.
-func encryptIdentifier(identifier *etree.Element, cert *x509.Certificate, encrypter xmlenc.Encrypter) (*etree.Element, error) {
+// identifier is not modified. It fails if policy does not allow the key or
+// the algorithms.
+func encryptIdentifier(identifier *etree.Element, cert *x509.Certificate, encrypter xmlenc.Encrypter, policy *AlgorithmPolicy) (*etree.Element, error) {
 	// The plaintext is parsed on its own, so it must declare the namespace
 	// of its prefix.
 	identifier = identifier.Copy()
@@ -107,7 +108,7 @@ func encryptIdentifier(identifier *etree.Element, cert *x509.Certificate, encryp
 		return nil, err
 	}
 
-	encryptedData, err := encrypter.Encrypt(cert, plaintext, nil)
+	encryptedData, err := policy.encrypt(encrypter, cert, plaintext)
 	if err != nil {
 		return nil, err
 	}
@@ -132,25 +133,19 @@ var identifierBlockCiphers = []xmlenc.BlockCipher{
 // implementations support) and a block cipher chosen from methods, the
 // EncryptionMethods the recipient's metadata lists for its encryption key.
 // The block cipher is the first of identifierBlockCiphers that methods
-// lists, or AES-256-GCM if methods lists none of them.
-func identifierEncrypter(configured xmlenc.Encrypter, methods []EncryptionMethod) xmlenc.Encrypter {
+// lists, or AES-256-GCM if methods lists none of them. Algorithms policy
+// does not allow are replaced with ones it does.
+func identifierEncrypter(configured xmlenc.Encrypter, methods []EncryptionMethod, policy *AlgorithmPolicy) xmlenc.Encrypter {
 	if configured != nil {
 		return configured
 	}
 	encrypter := xmlenc.OAEP()
 	encrypter.DigestMethod = xmlenc.SHA1
 	encrypter.BlockCipher = xmlenc.AES256GCM
-	listed := make(map[string]bool, len(methods))
-	for _, method := range methods {
-		listed[method.Algorithm] = true
+	if blockCipher := policy.listedBlockCipher(methods); blockCipher != nil {
+		encrypter.BlockCipher = blockCipher
 	}
-	for _, blockCipher := range identifierBlockCiphers {
-		if listed[blockCipher.Algorithm()] {
-			encrypter.BlockCipher = blockCipher
-			break
-		}
-	}
-	return encrypter
+	return policy.restrictEncrypter(encrypter)
 }
 
 // encryptionKey returns the certificate to encrypt to from the
@@ -212,14 +207,21 @@ const maxEncryptedKeyCandidates = 4
 // use the first key they understand and ignore any additional keys"). Those
 // whose Recipient is recipient are tried first, then the others in document
 // order, each with every one of keys. At most maxEncryptedKeyCandidates
-// EncryptedKeys are tried.
-func decryptWithKeys(encryptedEl *etree.Element, keys []namedDecryptionKey, recipient string) (*etree.Element, error) {
+// EncryptedKeys are tried. Nothing is decrypted if policy does not allow the
+// algorithms, and keys it does not allow are not tried.
+func decryptWithKeys(encryptedEl *etree.Element, keys []namedDecryptionKey, recipient string, policy *AlgorithmPolicy) (*etree.Element, error) {
 	encryptedDataEl, err := findOneChild(encryptedEl, "http://www.w3.org/2001/04/xmlenc#", "EncryptedData")
 	if err != nil {
 		return nil, err
 	}
 	if len(keys) == 0 {
 		return nil, errors.New("no decryption key")
+	}
+	if err := policy.checkEncrypted(encryptedEl); err != nil {
+		return nil, err
+	}
+	if keys, err = policy.decryptionKeys(keys); err != nil {
+		return nil, err
 	}
 
 	encryptedKeyEls := encryptedKeyCandidates(encryptedEl, encryptedDataEl, recipient)
@@ -301,5 +303,5 @@ func (idp *IdentityProvider) decryptElement(encryptedEl *etree.Element) (*etree.
 	if len(keys) == 0 {
 		return nil, errors.New("the IdentityProvider has no decryption key: Key is not an *rsa.PrivateKey and DecryptionKeys is empty")
 	}
-	return decryptWithKeys(encryptedEl, keys, idp.MetadataURL.String())
+	return decryptWithKeys(encryptedEl, keys, idp.MetadataURL.String(), idp.AlgorithmPolicy)
 }

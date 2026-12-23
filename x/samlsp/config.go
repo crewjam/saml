@@ -52,6 +52,7 @@ type Config struct {
 	issueDelay             time.Duration
 	httpClient             *http.Client
 	signatureMethod        string
+	algorithmPolicy        *saml.AlgorithmPolicy
 
 	spOptions     []ServiceProviderOption
 	spMetadata    spMetadataOptions
@@ -93,7 +94,7 @@ func New(entityID string, identityProvider MetadataFunc, opts ...Option) (*Confi
 	if entityID == "" {
 		return nil, errors.New("samlsp: the entity ID is empty")
 	}
-	c := &Config{identityProvider: identityProvider, entityID: entityID}
+	c := &Config{identityProvider: identityProvider, entityID: entityID, algorithmPolicy: defaultAlgorithmPolicy()}
 	var o configOptions
 	for _, opt := range opts {
 		if opt != nil {
@@ -148,6 +149,19 @@ func New(entityID string, identityProvider MetadataFunc, opts ...Option) (*Confi
 	}
 	if c.signRequests && signatureMethod(c.key) == "" {
 		return nil, errors.New("samlsp: SignAuthnRequests needs an RSA or ECDSA key (see WithSigningKey)")
+	}
+	if signatureMethod(c.key) != "" {
+		sp := c.spForMetadata(nil)
+		if err := sp.AlgorithmPolicy.CheckSigner(c.key.Public(), sp.LogoutSignatureMethod); err != nil {
+			return nil, fmt.Errorf("samlsp: WithSigningKey: %w", err)
+		}
+	}
+	for _, key := range append([]*rsa.PrivateKey{c.encryptionKey}, c.decryptionKeys...) {
+		if key != nil {
+			if err := c.spForMetadata(nil).AlgorithmPolicy.CheckPublicKey(&key.PublicKey); err != nil {
+				return nil, fmt.Errorf("samlsp: decryption key: %w", err)
+			}
+		}
 	}
 	return c, nil
 }
@@ -505,6 +519,9 @@ func (c *Config) signWithGeneralMethod(sp *saml.ServiceProvider) {
 	method := c.signatureMethod
 	if method == "" || checkSignatureMethod(method, sp.Key) != nil {
 		method = signatureMethod(sp.Key)
+		if method != "" {
+			method = sp.AlgorithmPolicy.DefaultSignatureMethod(sp.Key.Public())
+		}
 	}
 	sp.SignatureMethod = method
 }
@@ -532,6 +549,34 @@ type ClockOption struct{ clock *dsig.Clock }
 func (o ClockOption) applyConfig(c *Config, _ *configOptions) { c.clock = o.clock }
 
 func (o ClockOption) applyMetadata(m *metadataOptions) { m.clock = o.clock }
+
+// defaultAlgorithmPolicy is the AlgorithmPolicy without WithAlgorithmPolicy.
+func defaultAlgorithmPolicy() *saml.AlgorithmPolicy {
+	return &saml.AlgorithmPolicy{MinRSAKeySize: 2048}
+}
+
+// WithAlgorithmPolicy limits the algorithms and key sizes of the signatures
+// and encryption that the service provider accepts and makes, in place of the default
+// policy, which only refuses RSA keys smaller than 2048 bits. A nil policy
+// sets no limit. saml.CNSA1AlgorithmPolicy returns a strict policy.
+//
+// Pass it to RemoteMetadata, MDQMetadata or StaticMetadataBytes too, to limit
+// the signature of the metadata. SHA-1 signatures are refused whatever the
+// policy says.
+func WithAlgorithmPolicy(policy *saml.AlgorithmPolicy) AlgorithmPolicyOption {
+	return AlgorithmPolicyOption{policy}
+}
+
+// AlgorithmPolicyOption is the option that WithAlgorithmPolicy returns. It
+// is both an Option, for New, and a MetadataOption, for the functions that
+// read identity provider metadata, whose signature it limits.
+type AlgorithmPolicyOption struct{ policy *saml.AlgorithmPolicy }
+
+func (o AlgorithmPolicyOption) applyConfig(c *Config, _ *configOptions) {
+	c.algorithmPolicy = o.policy
+}
+
+func (o AlgorithmPolicyOption) applyMetadata(m *metadataOptions) { m.algorithmPolicy = o.policy }
 
 // WithRand sets the source of the cryptographically random bytes the
 // service provider needs: the IDs of the requests, responses and metadata
@@ -681,9 +726,10 @@ func (c *Config) localServiceProvider() *saml.ServiceProvider {
 		AssertionConsumerServiceBindings: c.acsBindings(),
 	}
 	harden(sp)
+	sp.AlgorithmPolicy = c.algorithmPolicy
 	method := c.signatureMethod
-	if method == "" {
-		method = signatureMethod(c.key)
+	if method == "" && signatureMethod(c.key) != "" {
+		method = c.algorithmPolicy.DefaultSignatureMethod(c.key.Public())
 	}
 	if c.signRequests {
 		sp.SignatureMethod = method
@@ -729,7 +775,7 @@ func signatureMethod(key crypto.Signer) string {
 func (c *Config) Metadata(_ context.Context, opts ...ServiceProviderOption) *saml.EntityDescriptor {
 	sp := c.spForMetadata(opts)
 	md := sp.Metadata()
-	c.decorateMetadata(md, sp.RejectCBCEncryption)
+	c.decorateMetadata(md, sp)
 	return md
 }
 
@@ -756,9 +802,9 @@ func (c *Config) ServeMetadata(w http.ResponseWriter, r *http.Request) {
 }
 
 // decorateMetadata adds to md, the SP metadata, what the options add.
-// rejectCBC is the RejectCBCEncryption of the SP it describes.
-func (c *Config) decorateMetadata(md *saml.EntityDescriptor, rejectCBC bool) {
-	c.spMetadata.apply(md, rejectCBC)
+// describes is the SP it describes.
+func (c *Config) decorateMetadata(md *saml.EntityDescriptor, describes *saml.ServiceProvider) {
+	c.spMetadata.apply(md, describes)
 	for _, modify := range c.metadataHooks {
 		modify(md)
 	}
@@ -772,7 +818,7 @@ func (c *Config) decorateMetadata(md *saml.EntityDescriptor, rejectCBC bool) {
 func (c *Config) MetadataXML(_ context.Context, opts ...ServiceProviderOption) ([]byte, error) {
 	sp := c.spForMetadata(opts)
 	md := sp.Metadata()
-	c.decorateMetadata(md, sp.RejectCBCEncryption)
+	c.decorateMetadata(md, sp)
 	if !sp.SignMetadata {
 		return xml.MarshalIndent(md, "", "  ")
 	}

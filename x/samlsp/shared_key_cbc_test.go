@@ -83,7 +83,8 @@ func TestSharedKeyRefusesCBC(t *testing.T) {
 			cfg, err := samlsp.New(entityID, tc.ofNew,
 				samlsp.WithACSURL(acsURL),
 				encryptionKey,
-				samlsp.WithClock(dsig.NewFakeClockAt(time.Date(2020, 3, 3, 19, 24, 28, 0, time.UTC))))
+				samlsp.WithClock(dsig.NewFakeClockAt(time.Date(2020, 3, 3, 19, 24, 28, 0, time.UTC))),
+				samlsp.WithAlgorithmPolicy(nil)) // The fixtures' SP key has 1024 bits.
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -161,5 +162,29 @@ func TestMetadataListsCBCOnlyIfAccepted(t *testing.T) {
 	}
 	if _, err := cfg.ParseResponse(t.Context(), acs, samlsp.WithRequestID(msg.ID), idp); err != nil {
 		t.Fatalf("ParseResponse: %v (%v)", err, errors.Unwrap(err))
+	}
+}
+
+// The next encryption key lists only what the AlgorithmPolicy allows, too.
+func TestMetadataNextEncryptionKeyFollowsAlgorithmPolicy(t *testing.T) {
+	encKey, encCert := newKeyPair(t, "sp-encryption")
+	nextKey, nextCert := newKeyPair(t, "sp-next-encryption")
+	cfg := newTestConfig(t, newTestIDP(t), samlsp.WithEncryptionKey(encKey, encCert),
+		samlsp.WithNextEncryptionCertificates(nextCert), samlsp.WithDecryptionKeys(nextKey),
+		samlsp.WithAlgorithmPolicy(&saml.AlgorithmPolicy{BlockCiphers: []string{xmlenc.AES256GCM.Algorithm()}}))
+	n := 0
+	for _, kd := range cfg.Metadata(t.Context()).SPSSODescriptors[0].KeyDescriptors {
+		if kd.Use != "encryption" {
+			continue
+		}
+		n++
+		for _, m := range kd.EncryptionMethods {
+			if strings.Contains(m.Algorithm, "#aes") && m.Algorithm != xmlenc.AES256GCM.Algorithm() {
+				t.Errorf("encryption key %d lists %s", n, m.Algorithm)
+			}
+		}
+	}
+	if n != 2 {
+		t.Fatalf("the metadata has %d encryption keys, want 2", n)
 	}
 }

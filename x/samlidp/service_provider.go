@@ -129,6 +129,8 @@ type metadataOptions struct {
 	certs    []*x509.Certificate
 	clock    *dsig.Clock
 
+	algorithmPolicy *saml.AlgorithmPolicy
+
 	// For MDQServiceProviders.
 	client          *http.Client
 	refreshInterval time.Duration
@@ -172,7 +174,7 @@ func WithMetadataSigners(certs ...*x509.Certificate) MetadataOption {
 // (saml-metadata §2.2.1) has passed of the SP's entity, of its
 // SPSSODescriptor, or of an EntitiesDescriptor around it.
 func ParseMetadata(data []byte, opts ...MetadataOption) (*saml.EntityDescriptor, error) {
-	var o metadataOptions
+	o := metadataOptions{algorithmPolicy: defaultAlgorithmPolicy()}
 	for _, opt := range opts {
 		if opt != nil {
 			opt.applyMetadata(&o)
@@ -190,7 +192,7 @@ func ParseMetadata(data []byte, opts ...MetadataOption) (*saml.EntityDescriptor,
 
 func parseMetadata(data []byte, o metadataOptions) (*saml.EntityDescriptor, error) {
 	if o.signed {
-		signed, err := saml.VerifyMetadataSignatureRejectSHA1(data, o.certs)
+		signed, err := saml.VerifyMetadataSignatureWithPolicy(data, o.certs, o.algorithmPolicy)
 		if err != nil {
 			return nil, err
 		}

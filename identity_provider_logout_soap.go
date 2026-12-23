@@ -189,11 +189,11 @@ func (idp *IdentityProvider) parseSOAPLogoutResponse(body []byte, serviceProvide
 		return nil, fmt.Errorf("expected logout response issuer to be %q", serviceProviderID)
 	}
 
-	certs, err := spSigningCerts(metadata)
+	certs, err := idp.signaturePolicy().signingCerts(spSigningCerts(metadata))
 	if err != nil {
 		return nil, err
 	}
-	if err := checkEnvelopedSignatureNotSHA1(idp.RejectSHA1Signatures, el); err != nil {
+	if err := idp.signaturePolicy().checkEnvelopedSignature(el); err != nil {
 		return nil, fmt.Errorf("logout response from %s: %w", serviceProviderID, err)
 	}
 	signed, err := verifiedEnvelopedElement(el, certs, idp.dsigClock())
@@ -234,11 +234,11 @@ func (idp *IdentityProvider) ValidateSPSignedElement(el *etree.Element, metadata
 	if el == nil || metadata == nil {
 		return nil, errors.New("no element or no service provider metadata")
 	}
-	certs, err := spSigningCerts(metadata)
+	certs, err := idp.signaturePolicy().signingCerts(spSigningCerts(metadata))
 	if err != nil {
 		return nil, err
 	}
-	if err := checkEnvelopedSignatureNotSHA1(idp.RejectSHA1Signatures, el); err != nil {
+	if err := idp.signaturePolicy().checkEnvelopedSignature(el); err != nil {
 		return nil, err
 	}
 	signed, err := verifiedEnvelopedElement(el, certs, idp.dsigClock())
