@@ -51,8 +51,9 @@ func (m *Message) RequestedAuthnContext() *saml.RequestedAuthnContext {
 // IdentityProvider returns the entity ID of the identity provider that an
 // AuthnRequest made by Config.AuthnRequest is sent to: that of the
 // metadata the call used, whether named with WithIdentityProvider,
-// IdentityProviderContext or the MetadataFunc passed to New. It returns ""
-// for any other message.
+// IdentityProviderContext or the MetadataFunc passed to New. It is never ""
+// for such a request, because AuthnRequest refuses metadata that has no
+// entityID; for any other message it is "".
 //
 // Only that IdP should answer the request. Keep it with Message.ID and
 // pass it to ParseResponse with WithExpectedIssuer, which then refuses a

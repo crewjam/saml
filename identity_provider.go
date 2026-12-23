@@ -18,7 +18,9 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/beevik/etree"
 	dsig "github.com/russellhaering/goxmldsig"
@@ -461,6 +463,12 @@ type IdentityProvider struct {
 	// MatchesSession matches no session; the SessionInvalidator must
 	// interpret the BaseID itself. If false, such a request is refused with
 	// an error matching ErrUnsupported.
+	//
+	// This does not combine with a SessionProvider that implements
+	// SessionParticipantTracker: the participants of the sessions a BaseID
+	// names cannot be found, neither to check the sender against nor to
+	// propagate the logout to, so ServeSLO then ends no session for such a
+	// request and answers it with StatusResponder.
 	AcceptLogoutRequestBaseID bool
 
 	// EncryptLogoutNameID, if true, makes the LogoutRequests the IdP sends
@@ -938,13 +946,35 @@ func (idp *IdentityProvider) DefaultOnError(w http.ResponseWriter, _ *http.Reque
 	http.Error(w, http.StatusText(status), status)
 }
 
-// logf logs to Logger, or to logger.DefaultLogger when Logger is not set.
+// logf formats a message and logs it as a single line to Logger, or to
+// logger.DefaultLogger when Logger is not set.
+//
+// What the IdP logs quotes what it was sent: the error that refuses a message
+// carries pieces of it (the Issuer, the Version, a namespace), and a message
+// can come from anyone. logText keeps a line break in such a piece from
+// starting a second log line, whose whole text the sender would have written.
 func (idp *IdentityProvider) logf(format string, v ...interface{}) {
+	message := logText(fmt.Sprintf(format, v...))
 	if idp.Logger == nil {
-		logger.DefaultLogger.Printf(format, v...)
+		logger.DefaultLogger.Printf("%s", message)
 		return
 	}
-	idp.Logger.Printf(format, v...)
+	idp.Logger.Printf("%s", message)
+}
+
+// logText returns s with every character that %q would escape written as its
+// escape sequence, except the quote and the backslash, which are kept.
+func logText(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if strconv.IsPrint(r) {
+			b.WriteRune(r)
+			continue
+		}
+		quoted := strconv.QuoteRuneToASCII(r)
+		b.WriteString(quoted[1 : len(quoted)-1])
+	}
+	return b.String()
 }
 
 func (idp *IdentityProvider) onError(w http.ResponseWriter, r *http.Request, status int, err error) {
@@ -1579,16 +1609,23 @@ func (req *IdpAuthnRequest) selectACSEndpoint(match func(*IndexedEndpoint) bool)
 // has not had its locations checked, and the Location becomes the
 // Response's Destination and the action of the form that posts it.
 func (req *IdpAuthnRequest) findACSEndpoint(match func(*IndexedEndpoint) bool) (*SPSSODescriptor, *IndexedEndpoint) {
-	for _, spssoDescriptor := range req.ServiceProviderMetadata.SPSSODescriptors {
-		for _, endpoint := range spssoDescriptor.AssertionConsumerServices {
-			if _, err := checkEndpointLocation(endpoint.Binding, endpoint.Location); err != nil {
+	// A service provider may publish any number of endpoints, and a request
+	// that searches them needs no signature. So the loops index into the
+	// metadata: an endpoint is asked whether it matches before its Location
+	// is parsed, and nothing but the endpoint returned is copied.
+	descriptors := req.ServiceProviderMetadata.SPSSODescriptors
+	for i := range descriptors {
+		endpoints := descriptors[i].AssertionConsumerServices
+		for j := range endpoints {
+			if !match(&endpoints[j]) {
 				continue
 			}
-			if match(&endpoint) {
-				// Copy, so that the pointers do not alias the metadata.
-				spssoDescriptor, endpoint := spssoDescriptor, endpoint
-				return &spssoDescriptor, &endpoint
+			if _, err := checkEndpointLocation(endpoints[j].Binding, endpoints[j].Location); err != nil {
+				continue
 			}
+			// Copy, so that the pointers do not alias the metadata.
+			spssoDescriptor, endpoint := descriptors[i], endpoints[j]
+			return &spssoDescriptor, &endpoint
 		}
 	}
 	return nil, nil
@@ -1898,11 +1935,10 @@ func (DefaultAssertionMaker) MakeAssertion(req *IdpAuthnRequest, session *Sessio
 				},
 			},
 		},
-		AttributeStatements: []AttributeStatement{
-			{
-				Attributes: attributes,
-			},
-		},
+	}
+	// An AttributeStatement holds at least one attribute (saml-core §2.7.3).
+	if len(attributes) > 0 {
+		req.Assertion.AttributeStatements = []AttributeStatement{{Attributes: attributes}}
 	}
 
 	return nil
@@ -1962,9 +1998,21 @@ const canonicalizerPrefixList = ""
 // §8.3.9): Assertion.Subject.NameID is then nil and
 // Assertion.Subject.EncryptedID is set. The NameID keeps the format it was
 // issued with. Without a certificate, the NameID is issued as it is.
+//
+// An Assertion that cannot be canonicalized is not issued: MakeAssertionEl
+// returns the error of Assertion.CanonicalElement. That is the case when the
+// XML of an attribute value uses a namespace prefix that nothing declares.
+//
+// Nor is one issued when one of its strings, the NameID or an attribute's
+// value for instance, is not valid UTF-8 or holds a character that XML does
+// not allow (XML 1.0 §2.2): such a string cannot be written as it is, and
+// would be signed and issued as a different one.
 func (req *IdpAuthnRequest) MakeAssertionEl() error {
 	if req.Assertion == nil {
 		return errors.New("the request has no assertion: call MakeAssertion first")
+	}
+	if err := checkXMLChars(req.Assertion.element()); err != nil {
+		return fmt.Errorf("cannot issue the assertion: %w", err)
 	}
 	signingContext, err := req.signingContext()
 	if err != nil {
@@ -1974,16 +2022,25 @@ func (req *IdpAuthnRequest) MakeAssertionEl() error {
 		return err
 	}
 
+	// Serialize with CanonicalElement, not Element, which panics: attribute
+	// values passed on from a ServiceProvider may not be canonicalizable.
 	var signedAssertionEl *etree.Element
 	if req.IDP == nil || req.IDP.ResponseSigning != SignResponseOnly || req.wantAssertionsSigned() {
-		signedAssertionEl, err = signingContext.SignEnveloped(req.Assertion.Element())
+		assertionEl, err := req.Assertion.CanonicalElement()
+		if err != nil {
+			return err
+		}
+		signedAssertionEl, err = signingContext.SignEnveloped(assertionEl)
 		if err != nil {
 			return err
 		}
 		sigEl := signedAssertionEl.Child[len(signedAssertionEl.Child)-1]
 		req.Assertion.Signature = sigEl.(*etree.Element)
 	}
-	signedAssertionEl = req.Assertion.Element()
+	signedAssertionEl, err = req.Assertion.CanonicalElement()
+	if err != nil {
+		return err
+	}
 
 	certBuf, methods, err := encryptionKey(req.SPSSODescriptor.KeyDescriptors)
 	if errors.Is(err, os.ErrNotExist) {
@@ -2019,6 +2076,48 @@ func (req *IdpAuthnRequest) MakeAssertionEl() error {
 	req.AssertionEl = encryptedAssertionEl
 
 	return nil
+}
+
+// checkXMLChars returns an error if el, or any element below it, has an
+// attribute value or text that is not valid UTF-8 or that holds a character
+// XML does not allow (XML 1.0 §2.2). When etree writes a tree, it puts
+// U+FFFD where such a byte or character was, and does so alike in the
+// canonical form that is signed and in the document that is sent: two
+// strings that differ only in those places, such as the NameIDs of two
+// users, would leave the IdP as the same string.
+func checkXMLChars(el *etree.Element) error {
+	for _, attr := range el.Attr {
+		if !isXMLChars(attr.Value) {
+			return fmt.Errorf("the %s attribute of %s is not valid UTF-8 or has a character that XML does not allow", attr.FullKey(), el.FullTag())
+		}
+	}
+	for _, child := range el.Child {
+		switch child := child.(type) {
+		case *etree.Element:
+			if err := checkXMLChars(child); err != nil {
+				return err
+			}
+		case *etree.CharData:
+			if !isXMLChars(child.Data) {
+				return fmt.Errorf("the text of %s is not valid UTF-8 or has a character that XML does not allow", el.FullTag())
+			}
+		}
+	}
+	return nil
+}
+
+// isXMLChars reports whether s is valid UTF-8 made only of characters that
+// an XML document may hold (XML 1.0 §2.2).
+func isXMLChars(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || r == 0xFFFE || r == 0xFFFF {
+			return false
+		}
+	}
+	return true
 }
 
 // requestsEncryptedNameID reports whether the request's NameIDPolicy asks
@@ -2325,7 +2424,9 @@ func (idp *IdentityProvider) signingContext(peer *EntityDescriptor) (xmldsig.Sig
 }
 
 // defaultAttributeConsumingService returns the SP's AttributeConsumingService
-// marked isDefault, else its first one, else an empty one.
+// that is the default: the first one marked isDefault="true", else the first
+// one not marked isDefault="false", else the first one (saml-metadata §2.4.4,
+// as amended by erratum E87). It returns an empty one if there is none.
 func defaultAttributeConsumingService(spSSODescriptor *SPSSODescriptor) *AttributeConsumingService {
 	if spSSODescriptor == nil || len(spSSODescriptor.AttributeConsumingServices) == 0 {
 		return &AttributeConsumingService{}
@@ -2333,6 +2434,12 @@ func defaultAttributeConsumingService(spSSODescriptor *SPSSODescriptor) *Attribu
 	for i := range spSSODescriptor.AttributeConsumingServices {
 		acs := spSSODescriptor.AttributeConsumingServices[i]
 		if acs.IsDefault != nil && *acs.IsDefault {
+			return &acs
+		}
+	}
+	for i := range spSSODescriptor.AttributeConsumingServices {
+		acs := spSSODescriptor.AttributeConsumingServices[i]
+		if acs.IsDefault == nil {
 			return &acs
 		}
 	}

@@ -311,8 +311,10 @@ func TestReplayedCookie(t *testing.T) {
 	t.Run("RecordTaken same request remembered twice", func(t *testing.T) {
 		tr := newTracker(t, newConfig(t, t0), idppending.RecordTaken)
 		b := newBrowser()
-		h1 := b.remember(t, tr, simpleRequest("id-1", "s"))
-		h2 := b.remember(t, tr, simpleRequest("id-1", "s"))
+		signed := simpleRequest("id-1", "s")
+		signed.Signed = true
+		h1 := b.remember(t, tr, signed)
+		h2 := b.remember(t, tr, signed)
 		if _, err := b.take(tr, h1); err != nil {
 			t.Fatal(err)
 		}
@@ -320,6 +322,36 @@ func TestReplayedCookie(t *testing.T) {
 			t.Errorf("Take of the same request again: %v, want ErrTaken", err)
 		}
 	})
+	// The ID of an unsigned request is its sender's choice, so taking one
+	// must not use up the record of a request with the same ID that waits
+	// in another browser, whether that one is signed or not.
+	for _, tc := range []struct {
+		name   string
+		signed bool
+	}{
+		{"an unsigned one", false},
+		{"a signed one", true},
+	} {
+		t.Run("RecordTaken unsigned request with the ID of "+tc.name, func(t *testing.T) {
+			tr := newTracker(t, newConfig(t, t0), idppending.RecordTaken)
+			victim, attacker := newBrowser(), newBrowser()
+			request := simpleRequest("id-1", "s")
+			request.Signed = tc.signed
+			h1 := victim.remember(t, tr, request)
+			h2 := attacker.remember(t, tr, simpleRequest("id-1", ""))
+			kept := attacker.request()
+			if _, err := attacker.take(tr, h2); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := victim.take(tr, h1); err != nil {
+				t.Errorf("Take after an unsigned request with the same ID was taken: %v", err)
+			}
+			// A kept copy of the unsigned request's cookie is still refused.
+			if _, err := tr.Take(httptest.NewRecorder(), kept, h2); !errors.Is(err, idppending.ErrTaken) {
+				t.Errorf("Take of a kept cookie: %v, want ErrTaken", err)
+			}
+		})
+	}
 	t.Run("RecordTaken IdP-initiated logins are separate", func(t *testing.T) {
 		tr := newTracker(t, newConfig(t, t0), idppending.RecordTaken)
 		b := newBrowser()
@@ -401,9 +433,11 @@ func TestTamper(t *testing.T) {
 	if _, err := b.take(tr, handle); !errors.Is(err, idppending.ErrInvalid) {
 		t.Errorf("Take of a truncated cookie: %v, want ErrInvalid", err)
 	}
-	if len(b.cookies) != 0 {
-		t.Errorf("Take left the invalid cookie: %v", b.cookies)
+	// Another IdP of the host may have set it.
+	if len(b.cookies) != 1 {
+		t.Errorf("Take cleared the invalid cookie: %v", b.cookies)
 	}
+	delete(b.cookies, name)
 
 	// A cookie made with another key is not valid either.
 	other, err := idppending.New(newConfig(t, t0), otherKey)
@@ -413,6 +447,28 @@ func TestTamper(t *testing.T) {
 	handle = b.remember(t, other, simpleRequest("id-1", "s"))
 	if _, err := tr.Peek(b.request(), handle); !errors.Is(err, idppending.ErrInvalid) {
 		t.Errorf("Peek of another key's cookie: %v, want ErrInvalid", err)
+	}
+}
+
+// TestTakeSparesOtherIDP checks that Take, given a handle that is not its
+// own, does not clear the cookie that another IdP of the host made with
+// another key, so that the request can still be taken at that IdP.
+func TestTakeSparesOtherIDP(t *testing.T) {
+	tr := newTracker(t, newConfig(t, t0))
+	other, err := idppending.New(newConfig(t, t0), otherKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newBrowser()
+	handle := b.remember(t, other, simpleRequest("id-1", "s"))
+	slot, token, _ := strings.Cut(handle, ".")
+	for _, h := range []string{handle, slot + "." + strings.Repeat("A", len(token))} {
+		if _, err := b.take(tr, h); !errors.Is(err, idppending.ErrInvalid) {
+			t.Errorf("Take(%s) of another IdP's cookie: %v, want ErrInvalid", h, err)
+		}
+	}
+	if req, err := b.take(other, handle); err != nil || req.ID != "id-1" {
+		t.Errorf("Take at the IdP of the request = %+v, %v", req, err)
 	}
 }
 

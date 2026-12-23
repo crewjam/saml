@@ -148,7 +148,10 @@ func ExampleMetadataFunc() {
 	http.HandleFunc("/{tenant}/login", withTenant(func(w http.ResponseWriter, r *http.Request) {
 		msg, err := config.AuthnRequest(r.Context(), rand.Text())
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
+			// Log the error, do not send it: it holds the tenant's
+			// metadata URL and the reason the fetch failed.
+			log.Printf("cannot start login: %v", err)
+			http.NotFound(w, r)
 			return
 		}
 		// remember msg.ID, msg.RelayState and the tenant
@@ -186,7 +189,8 @@ func ExampleWithHTTPClient() {
 		msg, err := config.AuthnRequest(r.Context(), rand.Text(),
 			samlsp.WithResponseBinding(saml.HTTPArtifactBinding))
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			log.Printf("cannot start login: %v", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		msg.Write(w)

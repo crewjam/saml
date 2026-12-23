@@ -152,6 +152,8 @@ type AuthnRequest struct {
 	// samlp:Extensions, if any (saml-core §3.2.1), each as an XML
 	// document that declares the namespaces it uses. What they mean, and
 	// whether to honour them, is the application's to decide.
+	// ParseAuthnRequest refuses a request with more than 64 of them, or
+	// whose documents would together be over 64 kB larger than the request.
 	Extensions [][]byte
 }
 
@@ -200,7 +202,9 @@ type parseOptions struct {
 //
 // Other errors come from package saml unchanged, and match the saml.Err*
 // values, such as saml.ErrUnknownServiceProvider, saml.ErrExpired and
-// saml.ErrInvalidSignature.
+// saml.ErrInvalidSignature. A request with more extensions than an
+// AuthnRequest keeps (see AuthnRequest.Extensions) is refused with an error
+// that matches saml.ErrMalformedMessage.
 func (c *Config) ParseAuthnRequest(ctx context.Context, r *http.Request, opts ...ParseOption) (*AuthnRequest, error) {
 	var o parseOptions
 	for _, opt := range opts {
@@ -245,6 +249,10 @@ func (c *Config) ParseAuthnRequest(ctx context.Context, r *http.Request, opts ..
 	case captured.err != nil:
 		return nil, captured.err
 	case captured.errorResponse != nil:
+		req, err := newAuthnRequest(captured.errorResponse)
+		if err != nil {
+			return nil, err
+		}
 		// Validation failed in a way that is answered with a SAML error
 		// Response, which ServeSSO made, and does not say why: validate
 		// again for the cause, so that the error matches it too.
@@ -254,15 +262,18 @@ func (c *Config) ParseAuthnRequest(ctx context.Context, r *http.Request, opts ..
 		}
 		status := responseStatus(captured.errorResponse.ResponseEl)
 		if cause == nil {
-			return newAuthnRequest(captured.errorResponse), status
+			return req, status
 		}
-		return newAuthnRequest(captured.errorResponse), fmt.Errorf("%w: %w", cause, status)
+		return req, fmt.Errorf("%w: %w", cause, status)
 	case captured.request == nil:
 		return nil, errors.New("samlidp: the request was not handled")
 	}
 
 	ireq := captured.request
-	req := newAuthnRequest(ireq)
+	req, err := newAuthnRequest(ireq)
+	if err != nil {
+		return nil, err
+	}
 
 	// Package saml matches an ACS named by URL on its location, and prefers
 	// HTTP-POST there; for a request that names none, it chooses the SP's
@@ -351,7 +362,7 @@ func (c *Config) IDPInitiated(ctx context.Context, serviceProvider, relayState s
 		if err != nil {
 			return nil, err
 		}
-		return newAuthnRequest(ireq), nil
+		return newAuthnRequest(ireq)
 	}
 
 	// Package saml chooses among the bindings it posts with, and fails if
@@ -372,7 +383,7 @@ func (c *Config) IDPInitiated(ctx context.Context, serviceProvider, relayState s
 		return nil, fmt.Errorf("samlidp: service provider %q has no assertion consumer service to send a response to: %w",
 			serviceProvider, saml.ErrUnknownAssertionConsumerService)
 	}
-	return newAuthnRequest(ireq), nil
+	return newAuthnRequest(ireq)
 }
 
 // defaultACS returns the default assertion consumer service of the SP
@@ -389,9 +400,27 @@ func (c *Config) defaultACS(ctx context.Context, idp *saml.IdentityProvider, ser
 	return ireq.ACSEndpoint, nil
 }
 
+// maxExtensions is the most extension elements a request may carry, and
+// maxExtensionsGrowth the most bytes by which the documents made of them
+// may, taken together, be larger than the request itself.
+//
+// Every extension is kept as an XML document of its own for as long as the
+// application holds the AuthnRequest. Such a document needs much more
+// memory than an element of a few bytes does in the request, and it
+// declares again each namespace it uses from an ancestor, however long the
+// URI is. Unless both are limited, an AuthnRequest can be many times the
+// size of the request it was made from, and that request need not be
+// signed.
+const (
+	maxExtensions       = 64
+	maxExtensionsGrowth = 64 << 10
+)
+
 // newAuthnRequest returns the AuthnRequest that ireq, a validated
-// request, describes.
-func newAuthnRequest(ireq *saml.IdpAuthnRequest) *AuthnRequest {
+// request, describes. The error matches saml.ErrMalformedMessage if the
+// request has more extensions than maxExtensions and maxExtensionsGrowth
+// allow.
+func newAuthnRequest(ireq *saml.IdpAuthnRequest) (*AuthnRequest, error) {
 	q := &ireq.Request
 	req := &AuthnRequest{
 		ID:           q.ID,
@@ -434,13 +463,25 @@ func newAuthnRequest(ireq *saml.IdpAuthnRequest) *AuthnRequest {
 		req.Subject = &nameID
 	}
 	if q.Extensions != nil {
-		for _, el := range q.Extensions.ChildElements() {
-			if buf, err := standaloneXML(el); err == nil {
-				req.Extensions = append(req.Extensions, buf)
+		extensions := q.Extensions.ChildElements()
+		if len(extensions) > maxExtensions {
+			return nil, fmt.Errorf("samlidp: the request has %d extension elements, more than %d: %w",
+				len(extensions), maxExtensions, saml.ErrMalformedMessage)
+		}
+		size := 0
+		for _, el := range extensions {
+			buf, err := standaloneXML(el)
+			if err != nil {
+				continue
 			}
+			if size += len(buf); size > len(ireq.RequestBuffer)+maxExtensionsGrowth {
+				return nil, fmt.Errorf("samlidp: the extensions of the request, as documents, are over %d bytes larger than the request: %w",
+					maxExtensionsGrowth, saml.ErrMalformedMessage)
+			}
+			req.Extensions = append(req.Extensions, buf)
 		}
 	}
-	return req
+	return req, nil
 }
 
 // protocolNamespace is the namespace of the SAML protocol elements.

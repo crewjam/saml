@@ -754,6 +754,7 @@ func TestHardeningDefaults(t *testing.T) {
 		"ValidateAuthnContextClassRef": got.ValidateAuthnContextClassRef,
 		"RejectUnknownConditions":      got.RejectUnknownConditions,
 		"RequireSignedResponseForCBC":  got.RequireSignedResponseForCBC,
+		"RejectCBCEncryption":          got.RejectCBCEncryption,
 		"RejectSHA1Signatures":         got.RejectSHA1Signatures,
 		"RejectExpiredIDPMetadata":     got.RejectExpiredIDPMetadata,
 		"RequireStandardArtifacts":     got.RequireStandardArtifacts,

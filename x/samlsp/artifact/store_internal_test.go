@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -146,5 +147,126 @@ func TestMemoryStoreExpiryKeepsOrder(t *testing.T) {
 	}
 	if got, _ := s.Take(ctx, "d", "idp"); got == nil {
 		t.Error("the newest message was forgotten")
+	}
+}
+
+// checkQueue checks that the expiry queue and the store hold the same
+// messages, each at the index it records, none expiring before the front.
+func checkQueue(t *testing.T, s *MemoryStore) {
+	t.Helper()
+	if len(s.queue) != len(s.messages) || s.order.Len() != len(s.messages) {
+		t.Fatalf("%d messages, %d in the queue, %d in the order", len(s.messages), len(s.queue), s.order.Len())
+	}
+	for i, q := range s.queue {
+		if e, ok := s.messages[q.artifact]; !ok || e.queued != q || q.index != i || !q.expiresAt.Equal(e.message.ExpiresAt) {
+			t.Fatalf("queue[%d] is not the message under %q", i, q.artifact)
+		}
+		if q.expiresAt.Before(s.queue[0].expiresAt) {
+			t.Fatalf("queue[%d] expires before queue[0]", i)
+		}
+	}
+}
+
+// TestMemoryStoreExpiryQueue checks that Save into a full store forgets
+// the expired messages and no others, whatever the order they expire in,
+// and that a message leaves the expiry queue however it is forgotten.
+func TestMemoryStoreExpiryQueue(t *testing.T) {
+	start := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	now := start
+	timers := &fakeTimers{}
+	s := &MemoryStore{MaxEntries: 6, Now: func() time.Time { return now }, afterFunc: timers.afterFunc}
+	ctx := context.Background()
+	save := func(art string, minutes int) {
+		t.Helper()
+		if err := s.Save(ctx, art, StoredMessage{Recipient: "idp", ExpiresAt: start.Add(time.Duration(minutes) * time.Minute)}); err != nil {
+			t.Fatalf("Save(%s): %v", art, err)
+		}
+		checkQueue(t, s)
+	}
+	kept := func(want ...string) {
+		t.Helper()
+		if len(s.messages) != len(want) {
+			t.Errorf("%d messages kept, want %v", len(s.messages), want)
+		}
+		for _, art := range want {
+			if _, ok := s.messages[art]; !ok {
+				t.Errorf("the message under %s was forgotten", art)
+			}
+		}
+	}
+	for _, m := range []struct {
+		art     string
+		minutes int
+	}{{"a", 50}, {"b", 10}, {"c", 40}, {"d", 20}, {"e", 60}, {"f", 30}} {
+		save(m.art, m.minutes)
+	}
+	save("c", 5) // replaced: it is now the first to expire
+	if got, _ := s.Take(ctx, "d", "idp"); got == nil {
+		t.Error("Take(d): no message")
+	}
+	checkQueue(t, s)
+	save("g", 25)
+	kept("a", "b", "c", "e", "f", "g")
+
+	// With b, c and g expired there is room for h, so a, the oldest, stays.
+	now = start.Add(27 * time.Minute)
+	save("h", 70)
+	kept("a", "e", "f", "h")
+
+	// The timer of h forgets only h: a, e and f have expired as well, but
+	// are kept until the store is full.
+	now = start.Add(80 * time.Minute)
+	timers.fireLast(t)
+	checkQueue(t, s)
+	kept("a", "e", "f")
+	save("i", 90)
+	save("j", 91)
+	save("k", 92)
+	kept("a", "e", "f", "i", "j", "k")
+	save("l", 95)
+	kept("i", "j", "k", "l")
+
+	// No message has expired, so the oldest is forgotten.
+	s.MaxEntries = 4
+	save("m", 85)
+	kept("j", "k", "l", "m")
+}
+
+// TestMemoryStoreFullSaveCost checks that the cost of Save into a full
+// store does not grow with the number of messages in it: anyone who can
+// start a login can keep the store full, and Save holds its lock.
+func TestMemoryStoreFullSaveCost(t *testing.T) {
+	const saves, tries = 200, 5
+	now := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	ctx := context.Background()
+	noTimer := func(time.Duration, func()) func() bool { return func() bool { return true } }
+	// savesTake returns how long saves Saves into a full store of
+	// maxEntries messages take, as the least of several tries.
+	savesTake := func(maxEntries int) time.Duration {
+		s := &MemoryStore{MaxEntries: maxEntries, Now: func() time.Time { return now }, afterFunc: noTimer}
+		n := 0
+		save := func(count int) {
+			for range count {
+				n++
+				m := StoredMessage{Recipient: "idp", ExpiresAt: now.Add(time.Minute + time.Duration(n))}
+				if err := s.Save(ctx, strconv.Itoa(n), m); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		save(maxEntries)
+		var least time.Duration
+		for try := range tries {
+			began := time.Now()
+			save(saves)
+			if took := time.Since(began); try == 0 || took < least {
+				least = took
+			}
+		}
+		return least
+	}
+	small, large := savesTake(1000), savesTake(100_000)
+	if large > 20*small {
+		t.Errorf("%d Saves into a full store take %s with 1000 messages, %s with 100000", saves, small, large)
 	}
 }

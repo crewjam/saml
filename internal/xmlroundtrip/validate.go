@@ -84,13 +84,15 @@ const MaxAttributes = 128
 
 // ErrReservedNamespace reports a namespace declaration that Namespaces in
 // XML 1.0, section 3, forbids: the xml prefix bound to a namespace other than
-// XMLNamespace, the xmlns prefix declared at all, or another prefix (or the
-// default namespace) bound to XMLNamespace or XMLNSNamespace.
+// XMLNamespace, the xmlns prefix declared at all, another prefix (or the
+// default namespace) bound to XMLNamespace or XMLNSNamespace, or a prefix
+// bound to no namespace (xmlns:x="").
 //
 // encoding/xml always reads the xml prefix as XMLNamespace, whatever a
 // document declares, while etree honours the declaration, so the two would
 // put an element such as <xml:Assertion xmlns:xml="..."> in different
-// namespaces.
+// namespaces. It also reports x:Name under xmlns:x="" as an unqualified Name,
+// which would then be taken for the element's own Name attribute.
 var ErrReservedNamespace = errors.New("xml: declaration of a reserved namespace prefix or name")
 
 // XMLNamespace and XMLNSNamespace are the namespaces bound to the reserved
@@ -115,6 +117,8 @@ func checkReservedNamespaceDeclaration(attr xml.Attr) error {
 	case prefix == "xmlns":
 		return ErrReservedNamespace
 	case attr.Value == XMLNamespace || attr.Value == XMLNSNamespace:
+		return ErrReservedNamespace
+	case prefix != "" && attr.Value == "":
 		return ErrReservedNamespace
 	}
 	return nil

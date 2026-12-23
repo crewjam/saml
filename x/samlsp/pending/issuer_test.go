@@ -152,10 +152,25 @@ func TestIssuerOfLogin(t *testing.T) {
 	})
 }
 
-// A cookie set before Remember kept the IdP is still found, with no
+// No login can be sent to an IdP whose metadata has no entityID. Remember
+// would keep it with no IdentityProvider, like a cookie set before the IdP
+// was kept, and then any IdP that the SP trusts could answer it.
+func TestIssuerOfLoginWithoutEntityID(t *testing.T) {
+	ts := newTenants(t)
+	ts.b.idp.MetadataURL = url.URL{} // B's metadata has no entityID
+	if id := entityIDOf(ts.b); id != "" {
+		t.Fatalf("entityID = %q, want none", id)
+	}
+	msg, err := ts.cfg.AuthnRequest(t.Context(), "state-b", idpOption(ts.b))
+	if err == nil {
+		t.Fatalf("AuthnRequest: no error; Message.IdentityProvider = %q", msg.IdentityProvider())
+	}
+}
+
+// The login of a Message that names no IdP is found with no
 // IdentityProvider, and its Response is accepted without the check, as the
 // package documentation says.
-func TestIssuerOldCookie(t *testing.T) {
+func TestIssuerUnnamed(t *testing.T) {
 	ts := newTenants(t)
 	tr := newTracker(t, ts.cfg)
 	msg, err := ts.cfg.AuthnRequest(t.Context(), "state-a", idpOption(ts.a))

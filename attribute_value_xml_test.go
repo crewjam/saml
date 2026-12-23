@@ -68,6 +68,60 @@ func TestAttributeValueComplexContent(t *testing.T) {
 	assert.Check(t, is.Equal("x", el.Text()))
 }
 
+// Element writes all the elements held in XML, in their order, whatever
+// their number (saml-core §2.7.3.1.1).
+func TestAttributeValueElementKeepsXML(t *testing.T) {
+	for _, tc := range []struct{ name, xml, want string }{
+		{"one element", "<a/>", "<a/>"},
+		{"two elements", "<a/><b/>", "<a/><b/>"},
+		{"three elements", "<a/><b/><c/>", "<a/><b/><c/>"},
+		{"four elements", "<a/><b/><c/><d/>", "<a/><b/><c/><d/>"},
+		{"five elements", "<a/><b/><c/><d/><e/>", "<a/><b/><c/><d/><e/>"},
+		{"elements with content", `<a x="1"><b/><c/><d/></a><e>f</e><g/>`, `<a x="1"><b/><c/><d/></a><e>f</e><g/>`},
+		// Other tokens between the elements do not disturb their order.
+		{"space and a comment between elements", "<a/> <b/>\n<c/><!-- x --><d/>", "<a/><b/><c/><d/>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got strings.Builder
+			for _, child := range (&AttributeValue{XML: tc.xml}).Element().ChildElements() {
+				buf, err := elementCopyToBytes(child.Copy())
+				assert.NilError(t, err)
+				got.Write(buf)
+			}
+			assert.Check(t, is.Equal(tc.want, got.String()))
+		})
+	}
+}
+
+// A value that the ServiceProvider read loses nothing when it is written
+// again, as an IdentityProvider does that hands on the attributes it got.
+func TestAttributeValueComplexContentPassedOn(t *testing.T) {
+	const doc = `<saml:Attribute xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion"
+	    xmlns:ex="urn:example:directory" Name="entries">
+	  <saml:AttributeValue>
+	    <ex:Member>staff</ex:Member>
+	    <ex:Denied>payroll</ex:Denied>
+	    <ex:Member>chess-club</ex:Member>
+	  </saml:AttributeValue>
+	</saml:Attribute>`
+	entries := func(value AttributeValue) []string {
+		content := etree.NewDocument()
+		assert.NilError(t, content.ReadFromString("<root>"+value.XML+"</root>"))
+		entries := make([]string, 0, 5)
+		for _, el := range content.Root().ChildElements() {
+			assert.Check(t, is.Equal("urn:example:directory", el.NamespaceURI()))
+			entries = append(entries, el.Tag+" "+el.Text())
+		}
+		return entries
+	}
+	want := []string{"Member staff", "Denied payroll", "Member chess-club"}
+
+	attr := parseAttribute(t, doc)
+	assert.Assert(t, is.Len(attr.Values, 1))
+	assert.Check(t, is.DeepEqual(want, entries(attr.Values[0])))
+	assert.Check(t, is.DeepEqual(want, entries(fillValues(t, attr.Values[0].Element()))))
+}
+
 // parseAttribute reads an Attribute as the ServiceProvider does.
 func parseAttribute(t *testing.T, s string) Attribute {
 	t.Helper()

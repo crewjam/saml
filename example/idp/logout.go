@@ -2,10 +2,12 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"errors"
 	"log"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/crewjam/saml"
 	"github.com/crewjam/saml/x/samlidp/idpslo"
@@ -13,8 +15,8 @@ import (
 
 // logoutProgress is where a single logout is: the SP request it will
 // answer, if an SP started it, the participants still to visit, whether
-// some could not be logged out, and the LogoutRequest sent to the one
-// being visited.
+// some could not be logged out, the LogoutRequest sent to the one being
+// visited, and the browser the logout belongs to.
 type logoutProgress struct {
 	request   *idpslo.Request // nil for a logout started on the portal
 	remaining []saml.SessionParticipant
@@ -22,7 +24,17 @@ type logoutProgress struct {
 
 	current   string // the SP being visited
 	requestID string // the LogoutRequest sent to it
+	browser   string // the logout cookie's value in the browser being logged out
 }
+
+// logoutCookie binds a logout to the browser that started it. The
+// RelayState goes to every SP that is visited, and the LogoutRequest for
+// the next SP carries the user's name at that SP, so knowing the
+// RelayState must not be enough to take the logout further.
+const (
+	logoutCookie   = "idp_logout"
+	logoutLifetime = 10 * time.Minute
+)
 
 // slo is the single logout service. It receives the LogoutRequest of an
 // SP that starts a logout, and the LogoutResponses of the SPs the IdP
@@ -94,17 +106,20 @@ func (p *identityProvider) startLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 // sloResponse handles the LogoutResponse of an SP the IdP visited, and
-// goes on to the next one. The RelayState names the logout.
+// goes on to the next one. The RelayState names the logout. The SP has
+// it as well, so the answer must also come from the browser the logout
+// started in.
 func (p *identityProvider) sloResponse(w http.ResponseWriter, r *http.Request) {
 	key := r.FormValue("RelayState")
 	p.mu.Lock()
 	progress := p.logouts[key]
 	p.mu.Unlock()
-	if progress == nil {
+	c, err := r.Cookie(logoutCookie)
+	if progress == nil || err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(progress.browser)) != 1 {
 		http.Error(w, "no logout in progress", http.StatusBadRequest)
 		return
 	}
-	_, err := p.logout.ParseResponse(r.Context(), r, progress.current, progress.requestID)
+	_, err = p.logout.ParseResponse(r.Context(), r, progress.current, progress.requestID)
 	var bad saml.ErrBadStatus
 	switch {
 	case errors.As(err, &bad):
@@ -133,6 +148,11 @@ func (p *identityProvider) continueLogout(w http.ResponseWriter, r *http.Request
 			continue
 		}
 		progress.current, progress.requestID = participant.ServiceProviderID, msg.ID
+		if progress.browser == "" {
+			// The first SP visited: w goes to the browser that started the logout.
+			progress.browser = rand.Text()
+			p.setLogoutCookie(w, progress.browser)
+		}
 		p.mu.Lock()
 		p.logouts[key] = progress
 		p.mu.Unlock()
@@ -158,4 +178,19 @@ func (p *identityProvider) continueLogout(w http.ResponseWriter, r *http.Request
 		return
 	}
 	msg.Write(w)
+}
+
+// setLogoutCookie sets the logout cookie. It cannot be SameSite=Lax like
+// the IdP's other cookies: an SP may answer with the HTTP-POST binding,
+// and browsers leave Lax cookies out of a cross-site POST. Over https it
+// is SameSite=None; over plain http, as in local development, it carries
+// no SameSite attribute.
+func (p *identityProvider) setLogoutCookie(w http.ResponseWriter, value string) {
+	c := &http.Cookie{ //nolint:gosec // G124: Secure and SameSite=None are added below when the IdP is served over https
+		Name: logoutCookie, Value: value, Path: "/", MaxAge: int(logoutLifetime / time.Second), HttpOnly: true,
+	}
+	if p.secure {
+		c.Secure, c.SameSite = true, http.SameSiteNoneMode
+	}
+	http.SetCookie(w, c)
 }

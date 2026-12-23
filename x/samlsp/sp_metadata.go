@@ -259,17 +259,26 @@ func (o *spMetadataOptions) check() error {
 	return nil
 }
 
-// apply adds the additions to md, the SP metadata.
-func (o *spMetadataOptions) apply(md *saml.EntityDescriptor) {
+// apply adds the additions to md, the SP metadata. What it adds are
+// copies that share nothing with o: md is handed to the WithMetadata
+// hooks and to the caller of Config.Metadata, who are free to change it,
+// and a change to md must not reach the Config, from which every later
+// document is made. describes is the SP that md describes: the next
+// encryption keys list only the methods it accepts, as the current one does.
+func (o *spMetadataOptions) apply(md *saml.EntityDescriptor, describes *saml.ServiceProvider) {
 	sp := &md.SPSSODescriptors[0]
-	sp.AttributeConsumingServices = append(sp.AttributeConsumingServices, o.attributeServices...)
+	for _, svc := range o.attributeServices {
+		sp.AttributeConsumingServices = append(sp.AttributeConsumingServices, cloneAttributeConsumingService(svc))
+	}
 	for _, f := range o.nameIDFormats {
 		if !slices.Contains(sp.NameIDFormats, f) {
 			sp.NameIDFormats = append(sp.NameIDFormats, f)
 		}
 	}
-	md.Organization = o.organization
-	md.ContactPersons = append(md.ContactPersons, o.contacts...)
+	md.Organization = cloneOrganization(o.organization)
+	for _, cp := range o.contacts {
+		md.ContactPersons = append(md.ContactPersons, cloneContactPerson(cp))
+	}
 	for _, cert := range o.nextSigningCerts {
 		addKeyDescriptor(sp, saml.KeyDescriptor{
 			Use: "signing",
@@ -281,13 +290,90 @@ func (o *spMetadataOptions) apply(md *saml.EntityDescriptor) {
 	for _, cert := range o.nextEncryptionCerts {
 		// Let package saml describe the key, so that it offers the same
 		// encryption methods as that of WithEncryptionKey.
-		desc := (&saml.ServiceProvider{EncryptionCertificate: cert, KeyOnlySigns: true}).Metadata()
+		desc := (&saml.ServiceProvider{
+			EncryptionCertificate: cert,
+			KeyOnlySigns:          true,
+			RejectCBCEncryption:   describes.RejectCBCEncryption,
+			AlgorithmPolicy:       describes.AlgorithmPolicy,
+		}).Metadata()
 		for _, kd := range desc.SPSSODescriptors[0].KeyDescriptors {
 			if kd.Use == "encryption" {
 				addKeyDescriptor(sp, kd)
 			}
 		}
 	}
+}
+
+// cloneAttributeConsumingService returns a copy of svc that shares nothing
+// with it.
+func cloneAttributeConsumingService(svc saml.AttributeConsumingService) saml.AttributeConsumingService {
+	svc.IsDefault = clonePointer(svc.IsDefault)
+	svc.ServiceNames = slices.Clone(svc.ServiceNames)
+	svc.ServiceDescriptions = slices.Clone(svc.ServiceDescriptions)
+	svc.RequestedAttributes = slices.Clone(svc.RequestedAttributes)
+	for i := range svc.RequestedAttributes {
+		a := &svc.RequestedAttributes[i]
+		a.IsRequired = clonePointer(a.IsRequired)
+		a.Values = slices.Clone(a.Values)
+		for j := range a.Values {
+			a.Values[j].NameID = clonePointer(a.Values[j].NameID)
+		}
+	}
+	return svc
+}
+
+// cloneOrganization returns a copy of org that shares nothing with it, or
+// nil.
+func cloneOrganization(org *saml.Organization) *saml.Organization {
+	c := clonePointer(org)
+	if c != nil {
+		c.Extensions = cloneExtensions(org.Extensions)
+		c.OrganizationNames = slices.Clone(org.OrganizationNames)
+		c.OrganizationDisplayNames = slices.Clone(org.OrganizationDisplayNames)
+		c.OrganizationURLs = slices.Clone(org.OrganizationURLs)
+	}
+	return c
+}
+
+// cloneContactPerson returns a copy of cp that shares nothing with it.
+func cloneContactPerson(cp saml.ContactPerson) saml.ContactPerson {
+	cp.Extensions = cloneExtensions(cp.Extensions)
+	cp.EmailAddresses = slices.Clone(cp.EmailAddresses)
+	cp.TelephoneNumbers = slices.Clone(cp.TelephoneNumbers)
+	return cp
+}
+
+// cloneExtensions returns a copy of ext that shares nothing with it, or
+// nil.
+func cloneExtensions(ext *saml.Extensions) *saml.Extensions {
+	c := clonePointer(ext)
+	if c != nil {
+		c.SigningMethods = slices.Clone(ext.SigningMethods)
+		c.DigestMethods = slices.Clone(ext.DigestMethods)
+		c.ShibbolethScopes = slices.Clone(ext.ShibbolethScopes)
+		c.Other = cloneExtensionElements(ext.Other)
+	}
+	return c
+}
+
+// cloneExtensionElements returns a copy of els, and of the elements below
+// them, that shares nothing with it.
+func cloneExtensionElements(els []saml.ExtensionElement) []saml.ExtensionElement {
+	els = slices.Clone(els)
+	for i := range els {
+		els[i].Attrs = slices.Clone(els[i].Attrs)
+		els[i].Children = cloneExtensionElements(els[i].Children)
+	}
+	return els
+}
+
+// clonePointer returns a pointer to a copy of *p, or nil if p is nil.
+func clonePointer[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 // addKeyDescriptor appends kd, which holds one certificate, to the

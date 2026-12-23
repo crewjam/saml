@@ -179,6 +179,10 @@ func harden(sp *saml.ServiceProvider) {
 	// Decrypt AES-CBC only inside a signed Response: CBC does not
 	// authenticate the ciphertext (saml-core errata E93).
 	sp.RequireSignedResponseForCBC = true
+	// Decrypt no AES-CBC at all: a signature does not tell who produced
+	// the ciphertext, only who sent it, and this package cannot tell
+	// whether the MetadataFunc stands for one IdP or for many.
+	sp.RejectCBCEncryption = true
 	// Refuse signatures made with SHA-1.
 	sp.RejectSHA1Signatures = true
 	// Refuse messages once the IdP metadata's validUntil has passed.
@@ -329,6 +333,13 @@ func WithSigningKey(key crypto.Signer, cert *x509.Certificate, intermediates ...
 // to: cert is published in the SP metadata for encryption, and key
 // decrypts. It may be the key of WithSigningKey. Without it (or
 // WithDecryptionKeys), encrypted assertions are refused.
+//
+// Encrypted data in AES-CBC is refused unless the SP opts in (see the
+// Hardening section of the package documentation). Any IdP that the SP
+// trusts can make it decrypt with this key, by sending the ciphertext in a
+// message that the IdP signs, and anyone can rearrange AES-CBC ciphertext.
+// So where several IdPs encrypt to one key, one of them could read what
+// another encrypted.
 func WithEncryptionKey(key *rsa.PrivateKey, cert *x509.Certificate) Option {
 	return optionFunc(func(c *Config, _ *configOptions) {
 		c.encryptionKey, c.encryptionCert = key, cert
@@ -596,7 +607,8 @@ func WithClockSkew(d time.Duration) Option {
 
 // WithMaxIssueDelay sets the longest allowed time between the IssueInstant
 // of a message from the IdP and its receipt, which also bounds how long
-// replay records are kept. It sets saml.ServiceProvider.MaxIssueDelay, so
+// replay records are kept (all but the record of a resolved artifact, which
+// is kept for at least ten minutes). It sets saml.ServiceProvider.MaxIssueDelay, so
 // it applies to this Config only. Zero, the default, means
 // saml.MaxIssueDelay.
 func WithMaxIssueDelay(d time.Duration) Option {
@@ -757,8 +769,9 @@ func canSign(key crypto.Signer) bool {
 //		sp.MetadataOmitValidUntil = true // or sp.MetadataValidDuration = ...
 //	})
 func (c *Config) Metadata(_ context.Context, opts ...ServiceProviderOption) *saml.EntityDescriptor {
-	md := c.spForMetadata(opts).Metadata()
-	c.decorateMetadata(md)
+	sp := c.spForMetadata(opts)
+	md := sp.Metadata()
+	c.decorateMetadata(md, sp)
 	return md
 }
 
@@ -785,8 +798,9 @@ func (c *Config) ServeMetadata(w http.ResponseWriter, r *http.Request) {
 }
 
 // decorateMetadata adds to md, the SP metadata, what the options add.
-func (c *Config) decorateMetadata(md *saml.EntityDescriptor) {
-	c.spMetadata.apply(md)
+// describes is the SP it describes.
+func (c *Config) decorateMetadata(md *saml.EntityDescriptor, describes *saml.ServiceProvider) {
+	c.spMetadata.apply(md, describes)
 	for _, modify := range c.metadataHooks {
 		modify(md)
 	}
@@ -800,7 +814,7 @@ func (c *Config) decorateMetadata(md *saml.EntityDescriptor) {
 func (c *Config) MetadataXML(_ context.Context, opts ...ServiceProviderOption) ([]byte, error) {
 	sp := c.spForMetadata(opts)
 	md := sp.Metadata()
-	c.decorateMetadata(md)
+	c.decorateMetadata(md, sp)
 	if !sp.SignMetadata {
 		return xml.MarshalIndent(md, "", "  ")
 	}

@@ -87,7 +87,8 @@ func ExampleWithAuthnContext() {
 	http.HandleFunc("/settings/delete-account", func(w http.ResponseWriter, r *http.Request) {
 		msg, err := config.AuthnRequest(r.Context(), rand.Text(), samlsp.ForceAuthn, stepUp)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			log.Printf("cannot start login: %v", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		// remember msg.ID and msg.RelayState
@@ -220,7 +221,8 @@ func Example_passiveLogin() {
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		msg, err := config.AuthnRequest(r.Context(), rand.Text(), samlsp.IsPassive)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			log.Printf("cannot start login: %v", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		// remember msg.ID and msg.RelayState

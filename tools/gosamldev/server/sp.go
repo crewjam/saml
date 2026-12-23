@@ -107,6 +107,9 @@ func (s *Server) samlSP(in *store.Instance, cfg *SPConfig) (*samlsp.Config, erro
 			if cfg.AllowSHA1 {
 				sp.RejectSHA1Signatures = false
 			}
+			// The one IdP has this SP's key to itself, so AES-CBC in a
+			// signed Response is safe.
+			sp.RejectCBCEncryption = false
 			if cfg.AllowUnsignedCBC {
 				sp.RequireSignedResponseForCBC = false
 			}
