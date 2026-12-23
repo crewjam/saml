@@ -135,6 +135,9 @@ type Server struct {
 	expiry    sessionExpiry
 	afterFunc func(time.Duration, func()) stopper
 
+	// cost is the state behind loginCost, the bcrypt cost of a login attempt.
+	cost loginCostState
+
 	IDP               saml.IdentityProvider // the underlying IDP
 	Store             Store                 // the data store
 	LoginFormTemplate *template.Template

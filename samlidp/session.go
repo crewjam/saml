@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -29,8 +30,9 @@ func (s *Server) now() time.Time {
 // dummyPasswordHash is compared against the submitted password when the user
 // does not exist (or has no usable password hash), so that every login attempt
 // costs the same bcrypt work. It is a hash of a random value at
-// bcrypt.DefaultCost, the cost HandlePutUser uses for real passwords. A
-// successful comparison against it never authenticates anyone.
+// bcrypt.DefaultCost, the cost HandlePutUser uses for real passwords;
+// dummyHash gives it at any other cost. A successful comparison against it
+// never authenticates anyone.
 var dummyPasswordHash = []byte("$2a$10$Ovb3BvjFgCzUJjLMY9KjI.vCmY12QV6y0QrT6LdUAT6e/C2NMUx7m")
 
 // compareHashAndPassword is a variable so tests can observe which hash is used.
@@ -41,6 +43,93 @@ var compareHashAndPassword = bcrypt.CompareHashAndPassword
 func isBcryptHash(hash []byte) bool {
 	_, err := bcrypt.Cost(hash)
 	return err == nil
+}
+
+// dummyHash returns dummyPasswordHash rewritten as a hash of the given cost.
+func dummyHash(cost int) []byte {
+	return fmt.Appendf(nil, "$2a$%02d$%s", cost, dummyPasswordHash[len("$2a$10$"):])
+}
+
+// loginCostState is what Server.loginCost remembers between logins.
+type loginCostState struct {
+	seedOnce sync.Once
+
+	mu      sync.Mutex
+	highest int // the highest bcrypt cost seen in a user's hash; protected by mu
+}
+
+// loginCost returns the bcrypt cost whose work every login attempt is made
+// to do (see comparePassword): the highest cost found in the password hash
+// of a stored user, and never less than bcrypt.DefaultCost. bcrypt reads
+// the cost out of the hash it compares with, and a user may be stored with
+// a hash made elsewhere, so it need not be dummyPasswordHash's.
+//
+// The first call reads the users from the Store. Later calls know only of
+// the hashes HandlePutUser has stored since (see raiseLoginCost) and of
+// hash, which the caller is about to compare. A costlier hash written to
+// the Store by other means therefore counts only from the first login
+// attempt of its user.
+func (s *Server) loginCost(hash []byte) int {
+	s.cost.seedOnce.Do(func() {
+		names, err := s.Store.List("/users/")
+		if err != nil {
+			s.logger.Printf("ERROR: cannot list users to find the cost of their password hashes: %s", err)
+			return
+		}
+		for _, name := range names {
+			user := User{}
+			if err := s.Store.Get(fmt.Sprintf("/users/%s", name), &user); err != nil {
+				if !errors.Is(err, ErrNotFound) {
+					s.logger.Printf("ERROR: cannot read user to find the cost of its password hash: %s", err)
+				}
+				continue
+			}
+			s.raiseLoginCost(user.HashedPassword)
+		}
+	})
+	s.raiseLoginCost(hash)
+
+	s.cost.mu.Lock()
+	defer s.cost.mu.Unlock()
+	return max(bcrypt.DefaultCost, s.cost.highest)
+}
+
+// raiseLoginCost makes sure loginCost returns no less than the cost of
+// hash. It does nothing if hash is not a bcrypt hash.
+func (s *Server) raiseLoginCost(hash []byte) {
+	cost, err := bcrypt.Cost(hash)
+	if err != nil {
+		return
+	}
+	s.cost.mu.Lock()
+	defer s.cost.mu.Unlock()
+	s.cost.highest = max(s.cost.highest, cost)
+}
+
+// comparePassword reports, as bcrypt.CompareHashAndPassword does, whether
+// hash is the bcrypt hash of password: nil if it is. Unlike it, the bcrypt
+// work it does is always that of a single comparison at the cost
+// s.loginCost returns, whether hash has a lower cost or is nothing bcrypt
+// can compare with (the user does not exist or has no password).
+func (s *Server) comparePassword(hash, password []byte) error {
+	target := s.loginCost(hash)
+	cost, err := bcrypt.Cost(hash)
+	if err == nil {
+		err = compareHashAndPassword(hash, password)
+	}
+	if err != nil && !errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+		// bcrypt refused hash before doing any work: either it is not a
+		// bcrypt hash at all, or its salt is malformed, which bcrypt.Cost
+		// does not look at.
+		_ = compareHashAndPassword(dummyHash(target), password)
+		return err
+	}
+	// A comparison at cost c is 2^c rounds. Repeating it at c and then at
+	// each cost up to target-1 adds up to 2^target rounds in all.
+	for ; cost < target; cost++ {
+		_ = compareHashAndPassword(dummyHash(cost), password)
+	}
+	return err
 }
 
 // GetSession returns the *Session for this request.
@@ -105,14 +194,14 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, req *saml.
 	user := User{}
 	lookupErr := s.Store.Get(fmt.Sprintf("/users/%s", r.PostForm.Get("user")), &user)
 
-	// Always perform exactly one bcrypt comparison, whether or not the user
-	// exists or has a usable password, so that response timing does not
-	// reveal which usernames are valid.
+	// Always do the same amount of bcrypt work, whether or not the user
+	// exists or has a usable password and at whatever cost it was hashed,
+	// so that response timing does not reveal which usernames are valid.
 	hash := user.HashedPassword
-	if lookupErr != nil || !isBcryptHash(hash) {
-		hash = dummyPasswordHash
+	if lookupErr != nil {
+		hash = nil
 	}
-	compareErr := compareHashAndPassword(hash, []byte(r.PostForm.Get("password")))
+	compareErr := s.comparePassword(hash, []byte(r.PostForm.Get("password")))
 
 	if lookupErr != nil {
 		s.logger.Printf("ERROR: User %q does not exist", r.PostForm.Get("user"))

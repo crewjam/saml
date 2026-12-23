@@ -96,6 +96,7 @@ func (s *Server) HandlePutUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	user.PlaintextPassword = nil
+	s.raiseLoginCost(user.HashedPassword)
 
 	err := s.Store.Put(fmt.Sprintf("/users/%s", r.PathValue("id")), &user)
 	if err != nil {
