@@ -428,6 +428,10 @@ func (state *logoutState) partial() bool {
 func (idp *IdentityProvider) continueLogout(w http.ResponseWriter, r *http.Request, state *logoutState) {
 	state.Current = nil
 	state.RequestID = ""
+	// The context of r is cancelled when the browser goes away. That does
+	// not stop the logout of the participants that can be reached without
+	// the browser.
+	r = r.WithContext(context.WithoutCancel(r.Context()))
 	// The SOAP requests made before the browser is answered share one
 	// deadline (see BackChannelLogoutTimeout).
 	soapCtx, cancel := context.WithTimeout(r.Context(), BackChannelLogoutTimeout)
