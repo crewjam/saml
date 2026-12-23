@@ -237,7 +237,10 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, req *saml.
 	}
 	s.scheduleSessionDeletion(session)
 
-	http.SetCookie(w, s.sessionCookie(r, session.ID, int(sessionMaxAge.Seconds())))
+	// The cookie outlives the login on purpose, until the session is deleted:
+	// it is all HandleLogout has to find an expired session by, to log it out
+	// of its service providers. lookupSession still refuses it for a login.
+	http.SetCookie(w, s.sessionCookie(r, session.ID, int(sessionDeleteAt(session).Sub(now).Seconds())))
 
 	s.logger.Printf("User %q authenticated successfully", r.PostForm.Get("user"))
 	return session
