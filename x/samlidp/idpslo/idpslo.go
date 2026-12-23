@@ -30,6 +30,13 @@
 // directly, server to server, with the SOAP binding, for SPs whose metadata
 // offers it.
 //
+// The RelayState of a LogoutRequest is known to the SP it is sent to, and
+// the answer to that SP's LogoutResponse is the LogoutRequest for the next
+// participant, which names the user as the next SP knows them. The
+// RelayState is therefore not proof of who brings a LogoutResponse: an SP
+// can send one from its own server. Set a cookie when a logout starts, and
+// continue the logout only for the browser that has it (see the example).
+//
 // The SPs' requests and responses both arrive at the SLO URL; IsRequest and
 // IsResponse tell them apart.
 //
@@ -599,7 +606,9 @@ func WithIdentityProviderOptions(opts ...samlidp.IdentityProviderOption) Request
 // browser back to the SLO URL with its answer. relayState comes back with
 // it, to find where the logout was: it must be at most 80 bytes
 // (saml-bindings §3.4.3 and §3.5.3), or the error matches
-// saml.ErrRelayStateTooLong.
+// saml.ErrRelayStateTooLong. The SP reads it, so its coming back does
+// not prove that an answer is brought by the browser being logged out: see
+// the package documentation.
 //
 // If the SP's metadata lists no HTTP-Redirect or HTTP-POST
 // SingleLogoutService (or none for WithBinding), the error matches
