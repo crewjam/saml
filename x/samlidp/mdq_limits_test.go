@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/crewjam/saml/x/samlidp"
@@ -82,19 +83,23 @@ func TestMDQSHA1Identifiers(t *testing.T) {
 // at once, even when their callers stop waiting; past that, an SP is
 // unknown without a fetch.
 func TestMDQMaxConcurrentFetches(t *testing.T) {
+	synctest.Test(t, testMDQMaxConcurrentFetches)
+}
+
+func testMDQMaxConcurrentFetches(t *testing.T) {
 	release := make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	defer letGo()
 	var hits atomic.Int32
-	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Without a network, synctest can tell when every goroutine waits.
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		hits.Add(1)
 		if strings.Contains(r.URL.Path, "slow") {
 			<-release
 		}
-		http.NotFound(w, r)
-	}))
-	t.Cleanup(s.Close)
-	var once sync.Once
-	t.Cleanup(func() { once.Do(func() { close(release) }) })
-	sps := samlidp.MDQServiceProviders(s.URL, samlidp.WithHTTPClient(s.Client()), samlidp.WithMaxConcurrentFetches(2))
+		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Request: r}, nil
+	})}
+	sps := samlidp.MDQServiceProviders("https://mdq.example.com", samlidp.WithHTTPClient(client), samlidp.WithMaxConcurrentFetches(2))
 
 	var wg sync.WaitGroup
 	for _, id := range []string{"https://slow1.example.com", "https://slow2.example.com"} {
@@ -121,22 +126,19 @@ func TestMDQMaxConcurrentFetches(t *testing.T) {
 		t.Fatalf("%d fetches, want 2", n)
 	}
 
-	once.Do(func() { close(release) })
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		_, err := sps(t.Context(), "https://third.example.com")
-		if !errors.Is(err, samlidp.ErrUnknownServiceProvider) {
-			t.Fatalf("third: %v", err)
-		}
-		if hits.Load() == 3 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the fetches were not let go")
-		}
-		time.Sleep(10 * time.Millisecond)
+	letGo()
+	synctest.Wait()
+	if _, err := sps(t.Context(), "https://third.example.com"); !errors.Is(err, samlidp.ErrUnknownServiceProvider) {
+		t.Fatalf("third: %v", err)
+	}
+	if n := hits.Load(); n != 3 {
+		t.Fatalf("%d fetches, want 3: the first two were not let go", n)
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // Failed lookups do not push the metadata of a known SP out of the cache.
 func TestMDQFailedLookupsKeptApart(t *testing.T) {
