@@ -253,14 +253,15 @@
 //
 // # Hardening
 //
-// The saml.ServiceProvider that x/samlsp builds turns on checks that the core package leaves off for compatibility. It validates the authentication context, and refuses unknown conditions, AES-CBC encrypted assertions in unsigned Responses, SHA-1 signatures, expired IDP metadata, non-standard artifacts, and requests whose RelayState is longer than the 80 bytes the bindings allow.
+// The saml.ServiceProvider that x/samlsp builds turns on checks that the core package leaves off for compatibility. It validates the authentication context, and refuses unknown conditions, AES-CBC encryption, SHA-1 signatures, expired IDP metadata, non-standard artifacts, and requests whose RelayState is longer than the 80 bytes the bindings allow.
 //
 // Each accepted assertion and resolved artifact (and, with x/samlsp/slo, each logout request and logout response) is recorded until it expires, and refused if it comes again. By default the record is kept in memory, in a replay.Memory (github.com/crewjam/saml/x/samlsp/replay), which protects a single process; pass samlsp.WithReplayState a record that all processes share when there are several.
 //
-// Some IDPs need a check relaxed. Microsoft Entra ID with token encryption, and Okta with an encrypted assertion, sign the assertion but not the Response, and encrypt with AES-CBC; older IDPs sign with SHA-1. Relax only the check the IDP needs:
+// Some IDPs need a check relaxed. Microsoft Entra ID with token encryption, and Okta with an encrypted assertion, sign the assertion but not the Response, and encrypt with AES-CBC; older IDPs sign with SHA-1. Have the IDP encrypt with AES-GCM if it can. If not, and no other IDP encrypts to the same key, relax the checks it needs (with several IDPs on one key, one could read what another encrypted):
 //
 //	config, err := samlsp.New(entityID, idp, samlsp.WithSigningKey(key, cert),
 //		samlsp.WithServiceProvider(func(sp *saml.ServiceProvider) {
+//			sp.RejectCBCEncryption = false         // the only IDP that encrypts to this key
 //			sp.RequireSignedResponseForCBC = false // this IDP signs only assertions
 //		}))
 //

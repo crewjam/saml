@@ -36,6 +36,19 @@ type IdentityProviderOption struct{ idp MetadataFunc }
 // fall back to the MetadataFunc passed to New: it fails with
 // ErrNoIdentityProvider, so that a tenant that has no IdP is never logged
 // in through the IdP of somebody else.
+//
+// IdPs named this way all encrypt to the SP's decryption keys
+// (WithEncryptionKey), so AES-CBC must stay refused for them, as it is by
+// default (see the Hardening section of the package documentation). For an
+// IdP that cannot encrypt with AES-GCM, a ServiceProviderOption can give
+// its calls a decryption key of their own, which no other IdP is given,
+// and turn the check off:
+//
+//	samlsp.WithServiceProvider(func(sp *saml.ServiceProvider) {
+//		sp.EncryptionKey, sp.EncryptionCertificate = tenant.Key, tenant.Certificate
+//		sp.DecryptionKeys = nil
+//		sp.RejectCBCEncryption = false
+//	})
 func WithIdentityProvider(idp MetadataFunc) IdentityProviderOption {
 	return IdentityProviderOption{idp}
 }

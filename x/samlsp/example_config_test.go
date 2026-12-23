@@ -108,7 +108,9 @@ func ExampleWithServiceProvider() {
 	config, err := samlsp.New(entityID, exampleIDP(),
 		samlsp.WithServiceProvider(func(sp *saml.ServiceProvider) {
 			// This IdP signs only its assertions and encrypts them with
-			// AES-CBC, which the default hardening refuses.
+			// AES-CBC, which the default hardening refuses. No other IdP
+			// encrypts to the same key.
+			sp.RejectCBCEncryption = false
 			sp.RequireSignedResponseForCBC = false
 		}),
 	)

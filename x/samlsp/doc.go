@@ -109,20 +109,30 @@
 // The saml.ServiceProvider that each method builds turns on checks that
 // package saml leaves off by default for compatibility. It validates the
 // authentication context, and refuses unknown conditions, AES-CBC
-// encrypted assertions in unsigned Responses, SHA-1 signatures, expired
+// encryption, SHA-1 signatures, expired
 // IdP metadata, non-standard artifacts, and requests whose RelayState is
 // longer than the 80 bytes the bindings allow. A ServiceProviderOption can
 // turn one off for an IdP that needs it:
 //
 //	samlsp.WithServiceProvider(func(sp *saml.ServiceProvider) {
-//		sp.RequireSignedResponseForCBC = false // this IdP signs only assertions
+//		sp.RejectSHA1Signatures = false // this IdP signs with SHA-1
 //	})
 //
 // Microsoft Entra ID with token encryption, and Okta with an encrypted
 // assertion, sign the assertion but not the Response, and encrypt with
-// AES-CBC. Relax RequireSignedResponseForCBC for them, or have the IdP
-// sign the Response. Older IdPs that sign with SHA-1 need
-// RejectSHA1Signatures relaxed.
+// AES-CBC. Configure the IdP to encrypt with AES-GCM. For one that cannot,
+// relax RejectCBCEncryption, and RequireSignedResponseForCBC too if it
+// does not sign the Response:
+//
+//	samlsp.WithServiceProvider(func(sp *saml.ServiceProvider) {
+//		sp.RejectCBCEncryption = false
+//		sp.RequireSignedResponseForCBC = false // this IdP signs only assertions
+//	})
+//
+// Do that only if no other IdP encrypts to the same key. With several IdPs
+// (WithIdentityProvider, a MetadataFunc that picks one, or a Config for
+// each), one could otherwise read what another encrypted, even in AES-GCM.
+// Give an IdP that needs AES-CBC a key of its own; see WithIdentityProvider.
 //
 // # Replay protection
 //

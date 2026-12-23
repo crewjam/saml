@@ -360,6 +360,24 @@ type ServiceProvider struct {
 	// Response or to encrypt with AES-GCM.
 	RequireSignedResponseForCBC bool
 
+	// RejectCBCEncryption, if true, makes the SP refuse to decrypt any
+	// EncryptedAssertion, EncryptedID or EncryptedAttribute whose
+	// EncryptedData names a CBC block cipher, no matter who signed the
+	// message it arrived in. The refusal matches ErrUnsupported, and
+	// happens before any decryption. Metadata then leaves the CBC ciphers
+	// out of the EncryptionMethods of the encryption key.
+	//
+	// A signature tells who sent a ciphertext, not who produced it, and
+	// anyone can reorder and mask the blocks of a CBC ciphertext. So when
+	// IdPs that do not trust each other all encrypt to the same decryption
+	// key, one of them can take ciphertext that another produced, rearrange
+	// it, send it in messages that it signs itself, and work out the
+	// plaintext from how the SP answers and how long it takes.
+	// RequireSignedResponseForCBC does not prevent that. An SP with several
+	// IdPs must set this, or give each IdP a decryption key of its own
+	// (EncryptionKey).
+	RejectCBCEncryption bool
+
 	// ValidateUnknownConditions, if set, decides an assertion whose
 	// Conditions has child elements this package does not understand (see
 	// RejectUnknownConditions), whatever RejectUnknownConditions says:
@@ -730,8 +748,9 @@ func (sp *ServiceProvider) Metadata() *EntityDescriptor {
 			// In order of preference. AES-GCM comes first: CBC has no
 			// integrity check, so a sender of modified ciphertexts can learn
 			// about the plaintext from whether it decrypts to valid XML. CBC
-			// stays listed for IdPs that cannot use GCM.
-			EncryptionMethods: []EncryptionMethod{
+			// stays listed for IdPs that cannot use GCM, except when
+			// RejectCBCEncryption would refuse it anyway.
+			EncryptionMethods: slices.DeleteFunc([]EncryptionMethod{
 				{Algorithm: xmlenc.AES256GCM.Algorithm()},
 				{Algorithm: xmlenc.AES128GCM.Algorithm()},
 				{Algorithm: xmlenc.AES192GCM.Algorithm()},
@@ -740,7 +759,9 @@ func (sp *ServiceProvider) Metadata() *EntityDescriptor {
 				{Algorithm: "http://www.w3.org/2001/04/xmlenc#aes256-cbc"},
 				{Algorithm: "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"},
 				{Algorithm: "http://www.w3.org/2009/xmlenc11#rsa-oaep"},
-			},
+			}, func(method EncryptionMethod) bool {
+				return sp.RejectCBCEncryption && cbcAlgorithms[method.Algorithm]
+			}),
 		})
 	}
 
@@ -2158,6 +2179,15 @@ func (sp *ServiceProvider) checkCBCIntegrity(encryptedEl *etree.Element, respons
 	if !sp.RequireSignedResponseForCBC || responseAuthenticated {
 		return nil
 	}
+	if algorithm := cbcAlgorithm(encryptedEl); algorithm != "" {
+		return classify(fmt.Errorf("the Response is not signed, and RequireSignedResponseForCBC refuses to decrypt an EncryptedAssertion encrypted with %s", algorithm), ErrInvalidSignature)
+	}
+	return nil
+}
+
+// cbcAlgorithm returns the CBC block cipher that an EncryptedData child of
+// encryptedEl says it is encrypted with, or "" if none names one.
+func cbcAlgorithm(encryptedEl *etree.Element) string {
 	for _, encryptedDataEl := range encryptedEl.ChildElements() {
 		if encryptedDataEl.Tag != "EncryptedData" {
 			continue
@@ -2167,11 +2197,11 @@ func (sp *ServiceProvider) checkCBCIntegrity(encryptedEl *etree.Element, respons
 				continue
 			}
 			if algorithm := methodEl.SelectAttrValue("Algorithm", ""); cbcAlgorithms[algorithm] {
-				return classify(fmt.Errorf("the Response is not signed, and RequireSignedResponseForCBC refuses to decrypt an EncryptedAssertion encrypted with %s", algorithm), ErrInvalidSignature)
+				return algorithm
 			}
 		}
 	}
-	return nil
+	return ""
 }
 
 func (sp *ServiceProvider) parseEncryptedAssertion(encryptedAssertionEl *etree.Element, possibleRequestIDs []string, now time.Time, signatureRequirement signatureRequirement) (*Assertion, error) {
@@ -2186,6 +2216,11 @@ func (sp *ServiceProvider) parseEncryptedAssertion(encryptedAssertionEl *etree.E
 }
 
 func (sp *ServiceProvider) decryptElement(encryptedEl *etree.Element) (*etree.Element, error) {
+	if sp.RejectCBCEncryption {
+		if algorithm := cbcAlgorithm(encryptedEl); algorithm != "" {
+			return nil, classify(fmt.Errorf("it is encrypted with %s, which RejectCBCEncryption refuses to decrypt", algorithm), ErrUnsupported)
+		}
+	}
 	keys := make([]namedDecryptionKey, 0, 1+len(sp.DecryptionKeys))
 	if sp.EncryptionKey != nil {
 		keys = append(keys, namedDecryptionKey{"EncryptionKey", sp.EncryptionKey})
