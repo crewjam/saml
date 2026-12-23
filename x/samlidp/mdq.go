@@ -163,10 +163,13 @@ const maxEntityIDLength = 1024
 // valid; a failed refresh keeps the cached metadata until its validUntil
 // (or WithMaxStale); and fetches of one SP are at least a minute apart, so
 // that a failed lookup, an unknown SP included, is remembered for a
-// minute. At most WithMaxCachedServiceProviders SPs are kept, and as many
-// failed lookups apart from them. Fetched metadata is checked as
-// ParseMetadata checks it: it must describe the SP asked for and not be
-// expired.
+// minute. An error whose message is longer than 4096 bytes is not
+// remembered as it is: later calls in that minute get an error with only
+// the start of the message, which errors.Is and errors.As do not match as
+// they match the error itself. At most WithMaxCachedServiceProviders SPs
+// are kept, and as many failed lookups apart from them. Fetched metadata
+// is checked as ParseMetadata checks it: it must describe the SP asked for
+// and not be expired.
 //
 // MDQ responses are signed: pass WithMetadataSigners with the federation's
 // certificate. Signed metadata must then have a validUntil, so that an old
@@ -182,7 +185,10 @@ const maxEntityIDLength = 1024
 // the service for an entityID of their choosing. Each unknown one costs a
 // fetch, but at most WithMaxConcurrentFetches are in progress at once, and
 // a failed lookup does not push a known SP out of the cache. An entityID
-// longer than 1024 characters is unknown without a fetch.
+// longer than 1024 characters is unknown without a fetch. Unless
+// WithSHA1Identifiers is given, so is one with a path segment "." or "..":
+// a server that decodes the path before it resolves dot segments would
+// read it as the name of a document outside baseURL/entities.
 //
 // Fetches are not cancelled with the context of the call that started
 // them, since other calls may be waiting for them, but time out after two
@@ -241,6 +247,10 @@ type mdqEntry struct {
 
 func (c *mdqCache) get(ctx context.Context, entityID string) (*saml.EntityDescriptor, error) {
 	if entityID == "" || len(entityID) > maxEntityIDLength {
+		return nil, unknownServiceProvider(entityID)
+	}
+	// The URL holds a hash, not the entityID, with WithSHA1Identifiers.
+	if !c.opts.sha1IDs && samlmd.HasDotSegment(entityID) {
 		return nil, unknownServiceProvider(entityID)
 	}
 	e, token := c.entry(entityID)
@@ -391,7 +401,7 @@ func (c *mdqCache) newRemote(entityID string) *samlmd.Remote {
 			return md, nil
 		},
 		Roles:           samlmd.SPRoles,
-		Signed:          len(o.certs) > 0,
+		Signed:          o.signed,
 		Client:          o.client,
 		Accept:          "application/samlmetadata+xml",
 		MaxSize:         o.maxSize,

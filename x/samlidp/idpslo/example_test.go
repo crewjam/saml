@@ -3,6 +3,7 @@ package idpslo_test
 import (
 	"crypto"
 	"crypto/rand"
+	"crypto/subtle"
 	"crypto/x509"
 	"errors"
 	"log"
@@ -25,7 +26,16 @@ type logoutState struct {
 
 	current   string // the SP being visited
 	requestID string // the LogoutRequest sent to it
+	browser   string // the logoutCookie value given to the browser being logged out
 }
+
+// logoutCookie binds a logout to the browser that started it. The
+// RelayState goes to every SP that is visited, and the LogoutRequest for
+// the next SP carries the user's name at that SP, so knowing the
+// RelayState must not be enough to take the logout further. The cookie is
+// SameSite=None because an SP that answers with the HTTP-POST binding
+// makes the browser send a cross-site POST.
+const logoutCookie = "__Host-saml_logout"
 
 // This example serves the IdP's single logout service. The application
 // records each user's session participants (samlidp.Message.Participant)
@@ -66,6 +76,14 @@ func Example() {
 				continue
 			}
 			state.current, state.requestID = p.ServiceProviderID, msg.ID
+			if state.browser == "" {
+				// The first SP visited: w goes to the browser that started the logout.
+				state.browser = rand.Text()
+				http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: SameSite=None, see logoutCookie
+					Name: logoutCookie, Value: state.browser, Path: "/", MaxAge: 600,
+					Secure: true, HttpOnly: true, SameSite: http.SameSiteNoneMode,
+				})
+			}
 			msg.Write(w)
 			return
 		}
@@ -124,16 +142,19 @@ func Example() {
 			next(w, r, key, state)
 
 		case idpslo.IsResponse(r):
-			// A participant answers; the RelayState is the key.
+			// A participant answers; the RelayState is the key. Every
+			// participant visited has it as well, so the answer must also
+			// come from the browser the logout started in.
 			key := r.FormValue("RelayState")
 			mu.Lock()
 			state := logoutsInProcess[key]
 			mu.Unlock()
-			if state == nil {
+			cookie, err := r.Cookie(logoutCookie)
+			if state == nil || err != nil || subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(state.browser)) != 1 {
 				http.Error(w, "no logout in progress", http.StatusBadRequest)
 				return
 			}
-			_, err := logout.ParseResponse(r.Context(), r, state.current, state.requestID)
+			_, err = logout.ParseResponse(r.Context(), r, state.current, state.requestID)
 			var bad saml.ErrBadStatus
 			if errors.As(err, &bad) || errors.Is(err, idpslo.ErrPartialLogout) {
 				// This SP kept some or all of its sessions.

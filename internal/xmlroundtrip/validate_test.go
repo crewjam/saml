@@ -117,6 +117,7 @@ func TestValidateRejectsReservedNamespaceDeclarations(t *testing.T) {
 		`<a xmlns:x="http://www.w3.org/2000/xmlns/"/>`,
 		`<a xmlns="http://www.w3.org/XML/1998/namespace"/>`,
 		`<a xmlns="http://www.w3.org/2000/xmlns/"/>`,
+		`<a xmlns:x="" x:b="c"/>`,
 	} {
 		err := Validate([]byte(doc))
 		assert.Check(t, errors.Is(err, ErrReservedNamespace), "%s: %v", doc, err)

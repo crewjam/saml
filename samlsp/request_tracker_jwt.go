@@ -57,6 +57,9 @@ func (s JWTTrackedRequestCodec) Decode(signed string) (*TrackedRequest, error) {
 	if signerutil.IsNil(s.Key) {
 		return nil, fmt.Errorf("decoding key is nil")
 	}
+	if err := verifyTokenSignature(signed, s.SigningMethod, s.Key); err != nil {
+		return nil, err
+	}
 	parser := jwt.NewParser(
 		jwt.WithValidMethods([]string{s.SigningMethod.Alg()}),
 		jwt.WithTimeFunc(func() time.Time { return clockNow(s.Clock) }),

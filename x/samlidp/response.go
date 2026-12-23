@@ -16,7 +16,10 @@ import (
 // authenticated: who they are, how and when they logged in, and their
 // attributes.
 type Subject struct {
-	// NameID identifies the user to the SP. It is required.
+	// NameID identifies the user to the SP. It is required. It must be
+	// valid UTF-8 and hold only characters that XML allows (XML 1.0
+	// §2.2), as must every other string of the Subject: Response refuses
+	// a string that could not reach the SP unchanged.
 	NameID string
 
 	// NameIDFormat is the format of NameID, such as
@@ -160,6 +163,11 @@ func WithScriptNonce(nonce string) ResponseOption {
 // req.IssueInstant, give or take the clock skew (see WithClockSkew, or the
 // MaxClockSkew an IdentityProviderOption sets): Response returns an error
 // otherwise.
+//
+// Response returns an error, and does not substitute anything, if a string
+// of the assertion, whether it comes from subject or was set by
+// WithAssertion, is not valid UTF-8 or holds a character that XML does not
+// allow (XML 1.0 §2.2), U+0001 for example.
 //
 // Response does not prevent req from being answered twice: once it is
 // answered, delete the AuthnRequest where it was kept.
@@ -411,16 +419,20 @@ func defaultACSWithBinding(md *saml.EntityDescriptor, has func(binding string) b
 // for which match returns true, and of its SPSSODescriptor, or nils. A
 // service whose location is not an http or https URL is skipped.
 func firstACS(md *saml.EntityDescriptor, match func(*saml.IndexedEndpoint) bool) (*saml.SPSSODescriptor, *saml.IndexedEndpoint) {
-	for _, d := range md.SPSSODescriptors {
-		for _, ep := range d.AssertionConsumerServices {
-			if !match(&ep) {
+	// A service provider may publish any number of services, so the loops
+	// index into the metadata and nothing but the service returned is
+	// copied.
+	for i := range md.SPSSODescriptors {
+		eps := md.SPSSODescriptors[i].AssertionConsumerServices
+		for j := range eps {
+			if !match(&eps[j]) {
 				continue
 			}
-			u, err := url.Parse(ep.Location)
+			u, err := url.Parse(eps[j].Location)
 			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 				continue
 			}
-			d, ep := d, ep
+			d, ep := md.SPSSODescriptors[i], eps[j]
 			return &d, &ep
 		}
 	}

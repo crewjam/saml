@@ -250,9 +250,12 @@ func writeSOAP(w http.ResponseWriter, status int, envelope *etree.Element) error
 // the IdP metadata has none, and an error matching ErrInsecureSOAPEndpoint if
 // its Location is not https and AllowInsecureSOAPEndpoints is not set.
 //
-// nameID is sent as is: pass the NameID the IdP issued, with its Format and
-// qualifiers (for example from samlsp's SessionWithSAMLNameID). opts can add
-// SessionIndexes. The NameID is encrypted if EncryptLogoutNameID is set.
+// Pass as nameID the NameID the IdP issued, with its Format and qualifiers
+// (for example from samlsp's SessionWithSAMLNameID). It is sent unchanged
+// but for the NameQualifier: an omitted one is set to the entity ID of the
+// IdP, as MakeLogoutRequest sets it, and a NameID with any other
+// NameQualifier is an error. opts can add SessionIndexes. The NameID is
+// encrypted if EncryptLogoutNameID is set.
 //
 // The request is signed when Key is set, whether or not SignatureMethod is
 // (with SHA-256 for the type of Key if it is not): the SOAP binding has no
@@ -274,11 +277,22 @@ func (sp *ServiceProvider) MakeSOAPLogoutRequest(nameID NameID, opts ...LogoutRe
 	if nameID.Value == "" {
 		return nil, errors.New("cannot make a logout request: the NameID is empty")
 	}
+	// The IdP's metadata decides where this signed request goes, and that
+	// may be the endpoint of another IdP that trusts this service provider.
+	// Left out, the NameQualifier would mean that IdP there (saml-core
+	// §8.3.7), and one IdP must not name the users of another.
+	if q := nameID.NameQualifier; q != "" && q != sp.IDPMetadata.EntityID {
+		return nil, errors.New("cannot make a logout request: the NameQualifier of the NameID is not the entity ID of the IdP")
+	}
+	nameID.NameQualifier = sp.IDPMetadata.EntityID
 
 	req := sp.makeUnsignedLogoutRequest(location, nameID.Value)
 	req.NameID = &nameID
 	for _, opt := range opts {
 		opt(req)
+	}
+	if err := sp.checkLogoutSessionIndex(req); err != nil {
+		return nil, err
 	}
 	if sp.EncryptLogoutNameID {
 		if err := sp.EncryptLogoutRequestNameID(req); err != nil {

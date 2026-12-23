@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	dsig "github.com/russellhaering/goxmldsig"
 
@@ -27,7 +28,8 @@ import (
 // example, to read metadata from a database, or to pick the IdP of a tenant
 // named in ctx.
 //
-// The returned metadata must not be modified afterwards.
+// The returned metadata must not be modified afterwards. It must have an
+// entityID: the methods of Config that use it fail when it has none.
 type MetadataFunc func(ctx context.Context) (*saml.EntityDescriptor, error)
 
 // StaticMetadata returns a MetadataFunc that always returns md.
@@ -51,6 +53,7 @@ func (f metadataOptionFunc) applyMetadata(o *metadataOptions) { f(o) }
 
 type metadataOptions struct {
 	entityID        string
+	signed          bool // set by WithMetadataSigners, even when it is given no certificate
 	certs           []*x509.Certificate
 	client          *http.Client
 	refreshInterval time.Duration
@@ -73,9 +76,14 @@ func WithIdentityProviderEntityID(entityID string) MetadataOption {
 // XML signature by one of certs, made without SHA-1. Use it whenever the metadata comes over a
 // channel that is not otherwise trusted. With it, RemoteMetadata and
 // MDQMetadata also fetch from plain http URLs, since the signature, not
-// the channel, then vouches for the metadata.
+// the channel, then vouches for the metadata. An empty list of
+// certificates does not switch the check off: no signature can be valid
+// then, so every metadata document is refused.
 func WithMetadataSigners(certs ...*x509.Certificate) MetadataOption {
-	return metadataOptionFunc(func(o *metadataOptions) { o.certs = append(o.certs, certs...) })
+	return metadataOptionFunc(func(o *metadataOptions) {
+		o.signed = true
+		o.certs = append(o.certs, certs...)
+	})
 }
 
 // HTTPClientOption is the option that WithHTTPClient returns. It is both an
@@ -210,9 +218,10 @@ func StaticMetadataBytes(data []byte, opts ...MetadataOption) MetadataFunc {
 // data may be an EntityDescriptor or an EntitiesDescriptor aggregate; the
 // result is the IdP's EntityDescriptor. It returns an error if data is not
 // metadata, is not signed by one of the WithMetadataSigners certificates,
-// or describes no single identity provider; and one that matches
-// saml.ErrExpired if, by the clock of WithClock, the validUntil
-// (saml-metadata §2.2.1) has passed of the IdP's entity, of its
+// describes no single identity provider, or gives it no entityID or one
+// longer than 1024 characters (saml-metadata §2.2.1); and one
+// that matches saml.ErrExpired if, by the clock of WithClock, the
+// validUntil (saml-metadata §2.2.1) has passed of the IdP's entity, of its
 // IDPSSODescriptor or AttributeAuthorityDescriptor roles, or of an
 // EntitiesDescriptor around it.
 func ParseMetadata(data []byte, opts ...MetadataOption) (*saml.EntityDescriptor, error) {
@@ -246,7 +255,7 @@ func newMetadataOptions(opts []MetadataOption) metadataOptions {
 }
 
 func parseMetadata(data []byte, o metadataOptions) (*saml.EntityDescriptor, error) {
-	if len(o.certs) > 0 {
+	if o.signed {
 		signed, err := saml.VerifyMetadataSignatureWithPolicy(data, o.certs, o.algorithmPolicy)
 		if err != nil {
 			return nil, err
@@ -280,7 +289,10 @@ func parseMetadata(data []byte, o metadataOptions) (*saml.EntityDescriptor, erro
 // a minute apart: when a fetch fails and there is no valid metadata, calls
 // in the next minute get its error without fetching again, and metadata
 // whose cacheDuration has (nearly) run out when it arrives is kept for a
-// minute. WithFetchErrorHandler hears of every failed fetch.
+// minute. An error whose message is longer than 4096 bytes is not kept as
+// it is: those calls get an error with only the start of the message,
+// which errors.Is and errors.As do not match as they match the error
+// itself. WithFetchErrorHandler hears of every failed fetch.
 //
 // Fetched metadata is checked as ParseMetadata checks it, and refused, as
 // a failed fetch, if it is expired. Without WithMetadataSigners,
@@ -315,7 +327,7 @@ func parseMetadata(data []byte, o metadataOptions) (*saml.EntityDescriptor, erro
 // one with each Config, so that its cache is kept too.
 func RemoteMetadata(metadataURL string, opts ...MetadataOption) MetadataFunc {
 	o := newMetadataOptions(opts)
-	if len(o.certs) > 0 && o.entityID == "" {
+	if o.signed && o.entityID == "" {
 		err := errors.New("samlsp: RemoteMetadata with WithMetadataSigners needs WithIdentityProviderEntityID, so that another entity signed by the same signers is not accepted in place of the IdP")
 		return func(context.Context) (*saml.EntityDescriptor, error) { return nil, err }
 	}
@@ -329,8 +341,16 @@ func RemoteMetadata(metadataURL string, opts ...MetadataOption) MetadataFunc {
 // whole aggregate. It caches, refreshes and checks like RemoteMetadata, and
 // takes the same options. Their responses are signed: pass
 // WithMetadataSigners with the federation's certificate. The entity is
-// pinned to entityID, and signed responses must have a validUntil.
+// pinned to entityID, and signed responses must have a validUntil. The
+// MetadataFunc for an entityID with a path segment "." or ".." fetches
+// nothing and returns an error: a server that decodes the path before it
+// resolves dot segments would read such an entityID as the name of a
+// document outside baseURL/entities.
 func MDQMetadata(baseURL, entityID string, opts ...MetadataOption) MetadataFunc {
+	if samlmd.HasDotSegment(entityID) {
+		err := fmt.Errorf("samlsp: MDQMetadata cannot ask for entity %q, which has a path segment \".\" or \"..\"", entityID)
+		return func(context.Context) (*saml.EntityDescriptor, error) { return nil, err }
+	}
 	u := strings.TrimSuffix(baseURL, "/") + "/entities/" + url.PathEscape(entityID)
 	o := newMetadataOptions(append(slices.Clip(opts), WithIdentityProviderEntityID(entityID)))
 	o.accept = "application/samlmetadata+xml"
@@ -353,7 +373,7 @@ func newRemote(metadataURL string, o metadataOptions) *samlmd.Remote {
 			return md, err
 		},
 		Roles:           samlmd.IDPRoles,
-		Signed:          len(o.certs) > 0,
+		Signed:          o.signed,
 		Client:          o.client,
 		Accept:          o.accept,
 		MaxSize:         o.maxSize,
@@ -364,14 +384,37 @@ func newRemote(metadataURL string, o metadataOptions) *samlmd.Remote {
 	}
 }
 
+var errNoIDPEntityID = errors.New("samlsp: the identity provider metadata has no entityID")
+
+// maxEntityIDLength is the longest entityID (saml-metadata §2.2.1).
+const maxEntityIDLength = 1024
+
 // checkIDPMetadata returns an error if md does not describe an identity
 // provider: an entity with an IDPSSODescriptor or, for QueryAttributes
 // only, an AttributeAuthorityDescriptor. The methods that need an
 // IDPSSODescriptor fail without one: AuthnRequest and Send with an error
 // matching ErrNoEndpoint, and ParseResponse with checkIDPSSO's.
+//
+// It returns an error as well if md has no entityID, a required attribute
+// (saml-metadata §2.3.2). The entity ID is what sets this IdP apart from
+// the others the SP trusts: its messages must carry it as their Issuer,
+// and a login is recorded as sent to it (Message.IdentityProvider,
+// WithExpectedIssuer). Without one a login would name no IdP, and
+// x/samlsp/pending reads that as a login any IdP may answer.
+//
+// An entityID of more than the 1024 characters that saml-metadata §2.2.1
+// allows is refused too, with an error that does not quote it: other
+// errors do, any client can cause those, and applications log them.
 func checkIDPMetadata(md *saml.EntityDescriptor) error {
 	if md == nil {
 		return errors.New("samlsp: nil identity provider metadata")
+	}
+	if md.EntityID == "" {
+		return errNoIDPEntityID
+	}
+	// The byte length rules out a huge entityID without walking it.
+	if len(md.EntityID) > maxEntityIDLength*utf8.UTFMax || utf8.RuneCountInString(md.EntityID) > maxEntityIDLength {
+		return fmt.Errorf("samlsp: the entityID of the identity provider metadata is longer than %d characters", maxEntityIDLength)
 	}
 	if len(md.IDPSSODescriptors) == 0 && len(md.AttributeAuthorityDescriptors) == 0 {
 		return fmt.Errorf("samlsp: metadata for %q has no IDPSSODescriptor or AttributeAuthorityDescriptor", md.EntityID)

@@ -125,15 +125,19 @@ type Server struct {
 	// servicesMu serialises the changes to the stored services, so that
 	// the store and serviceProviders change in the same order.
 	servicesMu sync.Mutex
-	// services holds the metadata of each stored service by its store ID
-	// (the :id of /services/:id). Protected by idpConfigMu.
-	services map[string]*saml.EntityDescriptor
+	// services holds each stored service by its store ID (the :id of
+	// /services/:id), in the state this server last wrote to the Store or
+	// read from it. Protected by idpConfigMu.
+	services map[string]*Service
 
 	// expiry schedules the deletion of expired sessions (see
 	// scheduleSessionDeletion). afterFunc, if set, replaces time.AfterFunc
 	// for its timer, in tests.
 	expiry    sessionExpiry
 	afterFunc func(time.Duration, func()) stopper
+
+	// cost is the state behind loginCost, the bcrypt cost of a login attempt.
+	cost loginCostState
 
 	IDP               saml.IdentityProvider // the underlying IDP
 	Store             Store                 // the data store
@@ -168,7 +172,7 @@ func New(opts Options) (*Server, error) {
 
 	s := &Server{
 		serviceProviders: map[string]*saml.EntityDescriptor{},
-		services:         map[string]*saml.EntityDescriptor{},
+		services:         map[string]*Service{},
 		IDP: saml.IdentityProvider{
 			Key:         opts.Key,
 			Signer:      opts.Signer,

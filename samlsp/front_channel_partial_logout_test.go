@@ -133,3 +133,85 @@ func TestServeSLOFrontChannelPlainSuccess(t *testing.T) {
 		}
 	}
 }
+
+// A LogoutRequest can reach ServeSLO without the session it names: a
+// session cookie without a SameSite attribute is treated as SameSite=Lax,
+// and browsers leave such a cookie out of a POST from the IdP's site and of
+// a request in a frame. If the session provider ends the named sessions on
+// the server, the one still in the browser has ended too, and the IdP is
+// answered with Success. If it cannot, or fails to, no session has ended:
+// the failure is reported and the IdP is answered with Responder, as over
+// the SOAP binding, and not with Success. A browser that sent a session the
+// request does not name keeps it, and is treated the same way.
+func TestServeSLOFrontChannelSessionNotSent(t *testing.T) {
+	fullStore := func(t *testing.T) *MemorySessionRevocationStore {
+		store := NewMemorySessionRevocationStore(1)
+		assert.NilError(t, store.Revoke(t.Context(), "other", logoutTestNow, logoutTestNow.Add(time.Hour)))
+		return store
+	}
+	providers := []struct {
+		name    string
+		setup   func(t *testing.T, provider CookieSessionProvider) SessionProvider
+		wantErr error
+	}{
+		{"revocation store", func(_ *testing.T, provider CookieSessionProvider) SessionProvider { return provider }, nil},
+		{"cookie provider without a store", func(_ *testing.T, provider CookieSessionProvider) SessionProvider {
+			provider.Revocations = nil
+			return provider
+		}, ErrSessionTerminationUnsupported},
+		{"codec whose sessions cannot be revoked", func(_ *testing.T, provider CookieSessionProvider) SessionProvider {
+			provider.Codec = struct{ SessionCodec }{provider.Codec}
+			return provider
+		}, ErrSessionTerminationUnsupported},
+		{"provider without TerminateSessions", func(_ *testing.T, provider CookieSessionProvider) SessionProvider {
+			return struct{ SessionProvider }{provider}
+		}, ErrSessionTerminationUnsupported},
+		{"full revocation store", func(t *testing.T, provider CookieSessionProvider) SessionProvider {
+			provider.Revocations = fullStore(t)
+			return provider
+		}, ErrSessionRevocationStoreFull},
+	}
+	requests := []struct {
+		name   string
+		nameID string
+		cookie bool
+	}{
+		{"no session sent", "alice@example.com", false},
+		{"session of another principal sent", "bob@example.com", true},
+	}
+	for _, binding := range frontChannelLogoutBindings {
+		for _, tc := range providers {
+			for _, request := range requests {
+				t.Run(binding+"/"+tc.name+"/"+request.name, func(t *testing.T) {
+					var errs []error
+					lt := newFrontChannelLogoutTest(t, binding, &errs)
+					var cookies []*http.Cookie
+					if request.cookie {
+						cookies = append(cookies, lt.sessionCookie(t, "index-1"))
+					}
+					lt.m.Session = tc.setup(t, lt.m.Session.(CookieSessionProvider))
+					logoutRequest := lt.logoutRequest()
+					logoutRequest.NameID.Value = request.nameID
+
+					resp := lt.postToSLO(url.Values{
+						"SAMLRequest": {lt.signedIDPMessage(t, logoutRequest.Element())},
+						"RelayState":  {"idp-state"},
+					}, cookies...)
+
+					assert.Check(t, is.Len(resp.Result().Cookies(), 0))
+					logoutResponse := sentLogoutResponse(t, lt, binding, resp)
+					assert.Check(t, is.Nil(logoutResponse.Status.StatusCode.StatusCode))
+					if tc.wantErr == nil {
+						assert.Check(t, is.Equal(logoutResponse.Status.StatusCode.Value, saml.StatusSuccess))
+						assert.Check(t, is.Len(errs, 0))
+						return
+					}
+					assert.Check(t, is.Equal(logoutResponse.Status.StatusCode.Value, saml.StatusResponder))
+					assert.Assert(t, is.Len(errs, 1))
+					assert.Check(t, is.ErrorIs(errs[0], errFrontChannelLogoutNotTerminated))
+					assert.Check(t, is.ErrorIs(errs[0], tc.wantErr))
+				})
+			}
+		}
+	}
+}

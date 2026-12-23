@@ -6,6 +6,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
+
+	dsig "github.com/russellhaering/goxmldsig"
 
 	"github.com/crewjam/saml/x/samlsp"
 	"github.com/crewjam/saml/x/samlsp/pending"
@@ -76,10 +79,10 @@ func TestFindErrors(t *testing.T) {
 	}
 }
 
-// TestFindClearsStaleOnly checks that Find clears the slots of expired and
-// invalid logins, but never the slot of the login it finds, even when the
-// browser also sends an invalid cookie of that name.
-func TestFindClearsStaleOnly(t *testing.T) {
+// TestFindSparesInvalid checks that Find clears no invalid cookie, which
+// another SP may have set: neither one in another slot, nor one of the
+// name of the login it finds, whose slot it would clear with it.
+func TestFindSparesInvalid(t *testing.T) {
 	cfg, _ := newConfig(t)
 	tr := newTracker(t, cfg)
 	msg, w := remember(t, cfg, tr, "live", "")
@@ -98,14 +101,56 @@ func TestFindClearsStaleOnly(t *testing.T) {
 	if err != nil || login.ID != msg.ID {
 		t.Fatalf("Find = %+v, %v; want ID %q", login, err, msg.ID)
 	}
-	cleared := map[string]bool{}
-	for _, c := range rec.Result().Cookies() {
-		if c.MaxAge >= 0 {
-			t.Errorf("Find set %+v", c)
-		}
-		cleared[c.Name] = true
+	if cs := rec.Result().Cookies(); len(cs) != 0 {
+		t.Errorf("Find set %v", cs)
 	}
-	if cleared[own.Name] || !cleared[other] || len(cleared) != 1 {
-		t.Errorf("Find cleared %v, want only %s", cleared, other)
+}
+
+// TestFindSparesOtherCookies checks that Find, given a junk Response,
+// clears only an expired login that is alone in its slot: not the cookie
+// that another SP of the host made with another key, and not a slot of
+// which the browser sends two cookies, as one of them may be a login in
+// progress.
+func TestFindSparesOtherCookies(t *testing.T) {
+	cfg, _ := newConfig(t)
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	at := func(d time.Duration) *pending.Tracker {
+		return newTracker(t, cfg, pending.WithClock(dsig.NewFakeClockAt(start.Add(d))))
+	}
+	tr := at(pending.DefaultMaxAge)
+	otherSP, err := pending.New(cfg, []byte("another key that is 32 bytes lon"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One RelayState, so that the three cookies share a slot and a name.
+	_, w := remember(t, cfg, tr, "s", "")
+	live := onlyCookie(t, w)
+	_, w = remember(t, cfg, otherSP, "s", "")
+	other := onlyCookie(t, w)
+	_, w = remember(t, cfg, at(0), "s", "")
+	old := onlyCookie(t, w)
+	for _, tc := range []struct {
+		desc    string
+		cookies []*http.Cookie
+		cleared int
+	}{
+		{"an expired login", []*http.Cookie{old}, 1},
+		{"the cookie of another SP", []*http.Cookie{other}, 0},
+		{"a login in progress and the cookie of another SP", []*http.Cookie{live, other}, 0},
+		{"a login in progress and an expired one", []*http.Cookie{live, old}, 0},
+		{"an expired login and one in progress", []*http.Cookie{old, live}, 0},
+		{"an expired login and the cookie of another SP", []*http.Cookie{old, other}, 0},
+	} {
+		r := acsRequest(url.Values{"RelayState": {"junk"}}, httptest.NewRecorder())
+		for _, c := range tc.cookies {
+			r.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		if _, err := tr.Find(rec, r); err == nil {
+			t.Errorf("%s: Find found a login for a junk RelayState", tc.desc)
+		}
+		if cs := rec.Result().Cookies(); len(cs) != tc.cleared {
+			t.Errorf("%s: Find cleared %v, want %d cookies", tc.desc, cs, tc.cleared)
+		}
 	}
 }

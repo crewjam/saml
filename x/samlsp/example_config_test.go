@@ -108,7 +108,9 @@ func ExampleWithServiceProvider() {
 	config, err := samlsp.New(entityID, exampleIDP(),
 		samlsp.WithServiceProvider(func(sp *saml.ServiceProvider) {
 			// This IdP signs only its assertions and encrypts them with
-			// AES-CBC, which the default hardening refuses.
+			// AES-CBC, which the default hardening refuses. No other IdP
+			// encrypts to the same key.
+			sp.RejectCBCEncryption = false
 			sp.RequireSignedResponseForCBC = false
 		}),
 	)
@@ -228,7 +230,8 @@ func ExampleNew_perRequest() {
 		}
 		config, tracker, err := configFor(t)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			log.Printf("tenant %s: %v", t.name, err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		msg, err := config.AuthnRequest(r.Context(), rand.Text())
@@ -236,7 +239,8 @@ func ExampleNew_perRequest() {
 			err = tracker.Remember(w, msg, "")
 		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			log.Printf("cannot start login: %v", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		msg.Write(w)
@@ -250,7 +254,8 @@ func ExampleNew_perRequest() {
 		}
 		config, tracker, err := configFor(t)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			log.Printf("tenant %s: %v", t.name, err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		login, err := tracker.Find(w, r)
@@ -298,7 +303,8 @@ func ExampleWithIdentityProvider() {
 			err = tracker.Remember(w, msg, t.name)
 		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			log.Printf("cannot start login: %v", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		msg.Write(w)

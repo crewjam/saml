@@ -24,7 +24,10 @@ const (
 func encryptTo(t *testing.T, methods []string, idpOpts ...samlidp.Option) (keyTransport, digest, blockCipher string, err error) {
 	t.Helper()
 	keys(t)
-	p := newPair(t, nil, []samlsp.Option{samlsp.WithEncryptionKey(spKey, spCert)})
+	p := newPair(t, nil, []samlsp.Option{
+		samlsp.WithEncryptionKey(spKey, spCert),
+		samlsp.WithServiceProvider(func(sp *saml.ServiceProvider) { sp.RejectCBCEncryption = false }),
+	})
 	md := p.sp.Metadata(context.Background())
 	for i := range md.SPSSODescriptors {
 		for j := range md.SPSSODescriptors[i].KeyDescriptors {

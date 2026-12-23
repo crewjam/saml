@@ -90,8 +90,14 @@ func (c JWTSessionCodec) New(assertion *saml.Assertion) (Session, error) {
 		}
 	}
 
-	// add SessionIndex to claims Attributes
+	// add SessionIndex to claims Attributes. The attribute is optional
+	// (saml-core §2.7.2), and a statement that has none adds no value: an
+	// empty one would pass for a SessionIndex shared with the user's other
+	// sessions.
 	for _, authnStatement := range assertion.AuthnStatements {
+		if authnStatement.SessionIndex == "" {
+			continue
+		}
 		claims.Attributes[claimNameSessionIndex] = append(claims.Attributes[claimNameSessionIndex],
 			authnStatement.SessionIndex)
 	}
@@ -168,6 +174,9 @@ func (c JWTSessionCodec) Encode(s Session) (string, error) {
 func (c JWTSessionCodec) Decode(signed string) (Session, error) {
 	if signerutil.IsNil(c.Key) {
 		return nil, fmt.Errorf("decoding key is nil")
+	}
+	if err := verifyTokenSignature(signed, c.SigningMethod, c.Key); err != nil {
+		return nil, err
 	}
 	parser := jwt.NewParser(
 		jwt.WithValidMethods([]string{c.SigningMethod.Alg()}),

@@ -26,7 +26,12 @@ var ErrReplayCacheFull = errors.New("samlsp: replay cache is full")
 // It holds at most maxEntries IDs. An ID is dropped once its expiry has
 // passed, which is at most saml.MaxIssueDelay plus saml.MaxClockSkew after the
 // assertion was issued, so maxEntries should exceed the number of logins
-// expected in that period. When the cache is full of unexpired IDs, Consume
+// expected in that period. An artifact that the ServiceProvider resolved
+// is recorded too, and that record is kept for ten minutes (see
+// saml.ServiceProvider.ReplayCache), so an SP that accepts the
+// HTTP-Artifact binding should add the number of such logins expected in ten
+// minutes.
+// When the cache is full of unexpired IDs, Consume
 // refuses new assertions with ErrReplayCacheFull rather than dropping an
 // unexpired ID, since dropping one would let that assertion be replayed.
 // A full cache therefore blocks logins until its oldest IDs expire.

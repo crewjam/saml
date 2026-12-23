@@ -187,9 +187,11 @@ func WithAttributeConsumingServiceIndex(index int) AuthnOption {
 	return authnOptionFunc(func(o *authnOptions) { o.attributeIndex = &index })
 }
 
-// WithAllowCreate sets the AllowCreate of the NameIDPolicy, which is true
-// by default: whether the IdP may create a new identifier for the user
-// for this SP (saml-core §3.4.1.1).
+// WithAllowCreate sets the AllowCreate of the NameIDPolicy: whether the IdP
+// may create a new identifier for the user for this SP (saml-core
+// §3.4.1.1). By default it is true, or omitted when the request asks for a
+// transient NameID, with which SAML forbids it (erratum E14). Pass true for
+// an IdP that requires it even so.
 func WithAllowCreate(allow bool) AuthnOption {
 	return modifyRequest(func(req *saml.AuthnRequest) {
 		if req.NameIDPolicy == nil {
@@ -246,7 +248,7 @@ type messageOptions struct {
 	scriptNonce string
 	sp          []ServiceProviderOption
 	modify      []func(any) error
-	idp         MetadataFunc
+	idp         *IdentityProviderOption
 }
 
 type messageOptionFunc func(*messageOptions)
@@ -318,7 +320,7 @@ func (c *Config) AuthnRequest(ctx context.Context, relayState string, opts ...Au
 	if err := checkAuthnContext(o.authnContext); err != nil {
 		return nil, err
 	}
-	ctx = IdentityProviderContext(ctx, o.idp)
+	ctx = optionContext(ctx, o.idp)
 	var idpEntityID string
 	msg, err := c.send(ctx, OutgoingMessage{
 		Service:    SingleSignOnService,
@@ -327,6 +329,13 @@ func (c *Config) AuthnRequest(ctx context.Context, relayState string, opts ...Au
 		Sign:       c.signRequests,
 		Build: func(sp *saml.ServiceProvider, destination string, modify func(any) error) (*etree.Element, error) {
 			idpEntityID = sp.IDPMetadata.EntityID
+			if idpEntityID == "" {
+				// A login recorded with no IdP is one that any IdP may
+				// answer (x/samlsp/pending). checkIDPMetadata has
+				// refused metadata without an entityID, but a
+				// ServiceProviderOption may have swapped it since then.
+				return nil, errNoIDPEntityID
+			}
 			if o.forceAuthn {
 				t := true
 				sp.ForceAuthn = &t
@@ -392,7 +401,7 @@ type responseOptions struct {
 	unsolicited  bool
 	authnContext *saml.RequestedAuthnContext
 	sp           []ServiceProviderOption
-	idp          MetadataFunc
+	idp          *IdentityProviderOption
 
 	// expectedIssuers are the entity IDs of WithExpectedIssuer.
 	expectedIssuers []string
@@ -573,7 +582,7 @@ func (c *Config) ParseResponse(ctx context.Context, r *http.Request, opts ...Res
 	if err != nil {
 		return nil, err
 	}
-	ctx = IdentityProviderContext(ctx, o.idp)
+	ctx = optionContext(ctx, o.idp)
 	sp, err := c.serviceProvider(ctx, o.sp)
 	if err != nil {
 		return nil, err
