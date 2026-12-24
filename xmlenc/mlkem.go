@@ -200,7 +200,7 @@ func checkMLKEMDerivation(methodEl *etree.Element, algorithm string) error {
 	if len(params) != 3 || params[0].Tag != "PRF" || params[1].Tag != "Info" || params[2].Tag != "KeyLength" {
 		return unsupported
 	}
-	info, err := base64.StdEncoding.DecodeString(strings.TrimSpace(params[1].Text()))
+	info, err := decodeBase64(params[1].Text())
 	if err != nil || string(info) != mlkemInfo(algorithm) ||
 		params[0].SelectAttrValue("Algorithm", "") != algorithmHMACSHA384 ||
 		strings.TrimSpace(params[2].Text()) != strconv.Itoa(mlkemContentKeyLen) {

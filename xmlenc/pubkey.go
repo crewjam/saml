@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/beevik/etree"
 )
@@ -164,7 +163,7 @@ func (e RSA) Decrypt(key interface{}, ciphertextEl *etree.Element) ([]byte, erro
 
 	e.oaepLabel = nil
 	if paramsEl := ciphertextEl.FindElement("./EncryptionMethod/OAEPparams"); paramsEl != nil {
-		label, err := base64.StdEncoding.DecodeString(strings.TrimSpace(paramsEl.Text()))
+		label, err := decodeBase64(paramsEl.Text())
 		if err != nil {
 			return nil, fmt.Errorf("cannot decode OAEPparams: %w", err)
 		}

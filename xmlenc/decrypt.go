@@ -98,11 +98,26 @@ func getCiphertext(encryptedKey *etree.Element) ([]byte, error) {
 	if ciphertextEl == nil {
 		return nil, fmt.Errorf("cannot find CipherData element containing a CipherValue element")
 	}
-	ciphertext, err := base64.StdEncoding.DecodeString(strings.TrimSpace(ciphertextEl.Text()))
+	ciphertext, err := decodeBase64(ciphertextEl.Text())
 	if err != nil {
 		return nil, err
 	}
 	return ciphertext, nil
+}
+
+// decodeBase64 decodes s, the text of an element of type xs:base64Binary.
+// The type allows XML white space (space, tab, CR and LF) anywhere, such as
+// the indentation of a pretty-printed document (XML Schema Part 2 §3.2.16).
+// Other Unicode white space is ignored only around the value; any other
+// character outside the base64 alphabet is an error.
+func decodeBase64(s string) ([]byte, error) {
+	return base64.StdEncoding.DecodeString(strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\t', '\r', '\n':
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(s)))
 }
 
 func validateRSAKeyIfPresent(key interface{}, encryptedKey *etree.Element) (*rsa.PrivateKey, error) {
