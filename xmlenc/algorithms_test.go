@@ -14,13 +14,14 @@ import (
 )
 
 // TestRegisteredDigestMethodURIs asserts that the digest methods are registered
-// under the URIs assigned by RFC 4051, which is what other implementations send,
+// under the URIs assigned by RFC 4051 and XML Encryption 1.1, which is what other implementations send,
 // as well as under the URIs earlier releases of this package emitted.
 func TestRegisteredDigestMethodURIs(t *testing.T) {
 	for _, uri := range []string{
 		"http://www.w3.org/2000/09/xmldsig#sha1",
 		"http://www.w3.org/2001/04/xmlenc#sha256",
 		"http://www.w3.org/2001/04/xmldsig-more#sha384",
+		"http://www.w3.org/2001/04/xmlenc#sha384",
 		"http://www.w3.org/2001/04/xmlenc#sha512",
 		"http://www.w3.org/2001/04/xmlenc#ripemd160",
 		"http://www.w3.org/2000/09/xmldsig#sha256",
