@@ -130,14 +130,14 @@ var rankedBlockCiphers = []xmlenc.BlockCipher{
 
 // identifierEncrypter returns the Encrypter for an EncryptedID: configured,
 // if it is set, and otherwise the one that policy chooses from methods, the
-// EncryptionMethods the recipient's metadata lists for its encryption key
-// (see AlgorithmPolicy.chooseEncrypter). A recipient that lists no block
-// cipher gets AES-256-GCM.
-func identifierEncrypter(configured xmlenc.Encrypter, methods []EncryptionMethod, policy *AlgorithmPolicy) xmlenc.Encrypter {
+// EncryptionMethods the recipient's metadata lists for its encryption key,
+// that of recipient (see AlgorithmPolicy.chooseEncrypter). A recipient that
+// lists no block cipher gets AES-256-GCM.
+func identifierEncrypter(configured xmlenc.Encrypter, methods []EncryptionMethod, recipient *x509.Certificate, policy *AlgorithmPolicy) xmlenc.Encrypter {
 	if configured != nil {
 		return configured
 	}
-	return policy.chooseEncrypter(methods, xmlenc.AES256GCM)
+	return policy.chooseEncrypter(methods, recipient, xmlenc.AES256GCM)
 }
 
 // encryptionKey returns the certificate to encrypt to from the

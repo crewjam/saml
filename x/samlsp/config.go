@@ -510,10 +510,10 @@ func WithAuthnContextComparator(satisfies func(comparison saml.AuthnContextCompa
 // must suit the key of WithSigningKey: dsig.RSASHA256SignatureMethod,
 // RSASHA384 or RSASHA512 for an RSA key, and dsig.ECDSASHA256SignatureMethod,
 // ECDSASHA384 or ECDSASHA512 for an ECDSA key. SHA-1 is refused. By
-// default it is SHA-256, or SHA-384 for a P-384 key and SHA-512 for a P-521
-// key, or else the nearest to that among the methods that the algorithm
-// policy allows and that the IdP's metadata says it supports, if it says
-// so (see saml.AlgorithmPolicy.DefaultSignatureMethod).
+// default it is the strongest of SHA-512, SHA-384 and SHA-256 that the
+// algorithm policy allows and that the IdP's metadata says it supports. If
+// the metadata does not say, it is SHA-256, or SHA-384 for a P-384 key and
+// SHA-512 for a P-521 key (see saml.AlgorithmPolicy.DefaultSignatureMethod).
 //
 // A ServiceProviderOption that sets the saml.ServiceProvider's
 // LogoutSignatureMethod changes the method of logout messages only; one

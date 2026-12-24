@@ -95,10 +95,10 @@ func TestCNSA1ServiceProvider(t *testing.T) {
 	if got := method.SelectAttrValue("Algorithm", ""); got != rsaOAEP11 {
 		t.Errorf("key transport %s", got)
 	}
-	if got := method.FindElement("./DigestMethod").SelectAttrValue("Algorithm", ""); got != xmlenc.SHA384.Algorithm() {
+	if got := method.FindElement("./DigestMethod").SelectAttrValue("Algorithm", ""); got != xmlenc.SHA512.Algorithm() {
 		t.Errorf("key transport digest %s", got)
 	}
-	if got := method.FindElement("./MGF").SelectAttrValue("Algorithm", ""); got != "http://www.w3.org/2009/xmlenc11#mgf1sha384" {
+	if got := method.FindElement("./MGF").SelectAttrValue("Algorithm", ""); got != "http://www.w3.org/2009/xmlenc11#mgf1sha512" {
 		t.Errorf("mask generation function %s", got)
 	}
 }

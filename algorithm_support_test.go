@@ -46,10 +46,10 @@ func TestDefaultSignatureMethod(t *testing.T) {
 		{"P-384", nil, p384.Public(), nil, ec384},
 		{"P-521", nil, p521.Public(), nil, ec512},
 		{"no algorithms listed", nil, rsaKey, []*Extensions{nil, {}}, rsa256},
-		{"the preferred one, not the first listed", nil, rsaKey, []*Extensions{algorithmExtensions(nil, method(ec512), method("urn:x"), method(rsa512), method(rsa256))}, rsa256},
-		{"the digest that suits the curve", nil, p384.Public(), []*Extensions{algorithmExtensions(nil, method(ec256), method(ec384), method(ec512))}, ec384},
-		{"a longer digest before a shorter one", nil, p384.Public(), []*Extensions{algorithmExtensions(nil, method(ec256), method(ec512))}, ec512},
-		{"a shorter digest if it is all that is listed", nil, p521.Public(), []*Extensions{algorithmExtensions(nil, method(ec256), method(ec384))}, ec384},
+		{"the strongest listed, not the first", nil, rsaKey, []*Extensions{algorithmExtensions(nil, method(ec512), method("urn:x"), method(rsa256), method(rsa512), method(rsa384))}, rsa512},
+		{"the strongest listed, whatever the curve", nil, p256.Public(), []*Extensions{algorithmExtensions(nil, method(ec256), method(ec384), method(ec512))}, ec512},
+		{"the strongest listed is not the strongest there is", nil, p521.Public(), []*Extensions{algorithmExtensions(nil, method(ec256), method(ec384))}, ec384},
+		{"everything listed", nil, rsaKey, []*Extensions{(*AlgorithmPolicy)(nil).publish(nil)}, rsa512},
 		{"SHA-1 is not chosen", nil, rsaKey, []*Extensions{algorithmExtensions(nil, method(rsa1), method(rsa384))}, rsa384},
 		{"only SHA-1", nil, rsaKey, []*Extensions{algorithmExtensions(nil, method(rsa1))}, rsa256},
 		{"key too small for the first", nil, rsaKey, []*Extensions{algorithmExtensions(nil, SigningMethod{Algorithm: rsa512, MinKeySize: 3072}, method(rsa384))}, rsa384},
@@ -61,7 +61,7 @@ func TestDefaultSignatureMethod(t *testing.T) {
 		{"entity", nil, rsaKey, []*Extensions{nil, algorithmExtensions(nil, method(rsa512))}, rsa512},
 		{"not allowed by the policy", &AlgorithmPolicy{SignatureMethods: []string{rsa384}}, rsaKey, []*Extensions{algorithmExtensions(nil, method(rsa512), method(rsa384))}, rsa384},
 		{"the policy and the list", &AlgorithmPolicy{SignatureMethods: []string{rsa384, rsa512}}, rsaKey, []*Extensions{algorithmExtensions(nil, method(rsa512), method(rsa256))}, rsa512},
-		{"nothing listed is allowed", &AlgorithmPolicy{SignatureMethods: []string{rsa384, rsa512}}, rsaKey, []*Extensions{algorithmExtensions(nil, method(rsa256))}, rsa384},
+		{"nothing listed is allowed", &AlgorithmPolicy{SignatureMethods: []string{rsa384, rsa512}}, rsaKey, []*Extensions{algorithmExtensions(nil, method(rsa256))}, rsa512},
 		{"the policy allows only a shorter digest", &AlgorithmPolicy{SignatureMethods: []string{ec256}}, p384.Public(), nil, ec256},
 		{"the policy allows nothing", &AlgorithmPolicy{SignatureMethods: []string{}}, rsaKey, []*Extensions{algorithmExtensions(nil, method(rsa512))}, rsa256},
 	} {
@@ -95,20 +95,20 @@ func TestPublishAlgorithms(t *testing.T) {
 	for _, d := range ext.DigestMethods {
 		digests = append(digests, d.Algorithm)
 	}
-	assert.Check(t, is.DeepEqual(digests, []string{xmlenc.SHA384.Algorithm(), xmlenc.SHA512.Algorithm()}))
+	assert.Check(t, is.DeepEqual(digests, []string{xmlenc.SHA512.Algorithm(), xmlenc.SHA384.Algorithm()}))
 	for i := range ext.SigningMethods {
 		ext.SigningMethods[i].XMLName = xml.Name{}
 	}
 	assert.Check(t, is.DeepEqual(ext.SigningMethods, []SigningMethod{
-		{Algorithm: dsig.RSASHA384SignatureMethod, MinKeySize: 3072},
 		{Algorithm: dsig.RSASHA512SignatureMethod, MinKeySize: 3072},
-		{Algorithm: dsig.ECDSASHA384SignatureMethod, MinKeySize: 384, MaxKeySize: 384},
+		{Algorithm: dsig.RSASHA384SignatureMethod, MinKeySize: 3072},
 		{Algorithm: dsig.ECDSASHA512SignatureMethod, MinKeySize: 384, MaxKeySize: 384},
+		{Algorithm: dsig.ECDSASHA384SignatureMethod, MinKeySize: 384, MaxKeySize: 384},
 	}))
 
 	// The SP that reads it signs as the IdP asks.
 	sp = &ServiceProvider{Key: mustKey(t, 3072), IDPMetadata: &md}
-	assert.Check(t, is.Equal(sp.DefaultSignatureMethod(), dsig.RSASHA384SignatureMethod))
+	assert.Check(t, is.Equal(sp.DefaultSignatureMethod(), dsig.RSASHA512SignatureMethod))
 }
 
 // The IdP signs a Response with an algorithm the SP's metadata lists.

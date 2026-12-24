@@ -75,7 +75,7 @@ func encryptToMethods(t *testing.T, methods []saml.EncryptionMethod, idpOpts ...
 func TestEncryptionPolicy(t *testing.T) {
 	gcm256, gcm128 := xmlenc.AES256GCM.Algorithm(), xmlenc.AES128GCM.Algorithm()
 	cbc128 := xmlenc.AES128CBC.Algorithm()
-	sha1, sha256 := xmlenc.SHA1.Algorithm(), xmlenc.SHA256.Algorithm()
+	sha1, sha256, sha512 := xmlenc.SHA1.Algorithm(), xmlenc.SHA256.Algorithm(), xmlenc.SHA512.Algorithm()
 	cbc := samlidp.EnableInsecureAESCBC
 	oaepSHA1 := samlidp.EnableInsecureRSAOAEPSHA1
 	for _, tc := range []struct {
@@ -90,7 +90,7 @@ func TestEncryptionPolicy(t *testing.T) {
 		{name: "GCM preferred", methods: []string{cbc128, gcm128}, keyTransport: rsaOAEP11, digest: sha256, bc: gcm128},
 		{name: "only CBC", methods: []string{cbc128}, refused: "EnableInsecureAESCBC"},
 		{name: "only CBC, enabled", methods: []string{cbc128}, opts: []samlidp.Option{cbc}, keyTransport: rsaOAEP11, digest: sha256, bc: cbc128},
-		{name: "both key transports", methods: []string{rsaOAEPMGF1P, rsaOAEP11}, keyTransport: rsaOAEP11, digest: sha256, bc: gcm256},
+		{name: "both key transports", methods: []string{rsaOAEPMGF1P, rsaOAEP11}, keyTransport: rsaOAEP11, digest: sha512, bc: gcm256},
 		{name: "only mgf1p", methods: []string{rsaOAEPMGF1P}, refused: "EnableInsecureRSAOAEPSHA1"},
 		{name: "only mgf1p, enabled", methods: []string{rsaOAEPMGF1P}, opts: []samlidp.Option{oaepSHA1}, keyTransport: rsaOAEPMGF1P, digest: sha1, bc: gcm256},
 		{name: "only PKCS#1 v1.5", methods: []string{rsa15}, opts: []samlidp.Option{cbc, oaepSHA1}, refused: "PKCS#1 v1.5"},
@@ -131,11 +131,11 @@ func TestEncryptionPolicyDigest(t *testing.T) {
 		refused              string
 	}{
 		{name: "the digest listed", methods: []saml.EncryptionMethod{oaep(sha512)}, keyTransport: rsaOAEP11, digest: sha512},
-		{name: "the best digest listed, not the first", methods: []saml.EncryptionMethod{oaep(sha512), oaep(sha384)}, keyTransport: rsaOAEP11, digest: sha384},
+		{name: "the strongest digest listed, not the first", methods: []saml.EncryptionMethod{oaep(sha256), oaep(sha384)}, keyTransport: rsaOAEP11, digest: sha384},
 		{name: "the digest and its mask generation function", methods: []saml.EncryptionMethod{{Algorithm: rsaOAEP11, DigestAlgorithm: sha384, MGFAlgorithm: mgf + "sha384"}}, keyTransport: rsaOAEP11, digest: sha384},
-		{name: "any digest, with a policy", methods: []saml.EncryptionMethod{{Algorithm: rsaOAEP11}}, opts: []samlidp.Option{sha2Policy}, keyTransport: rsaOAEP11, digest: sha384},
-		{name: "none listed, with a policy", opts: []samlidp.Option{sha2Policy}, keyTransport: rsaOAEP11, digest: sha384},
-		{name: "the policy and the list", methods: []saml.EncryptionMethod{oaep(sha256), oaep(sha512)}, opts: []samlidp.Option{sha2Policy}, keyTransport: rsaOAEP11, digest: sha512},
+		{name: "any digest, with a policy", methods: []saml.EncryptionMethod{{Algorithm: rsaOAEP11}}, opts: []samlidp.Option{sha2Policy}, keyTransport: rsaOAEP11, digest: sha512},
+		{name: "none listed, with a policy", opts: []samlidp.Option{sha2Policy}, keyTransport: rsaOAEP11, digest: sha512},
+		{name: "the policy and the list", methods: []saml.EncryptionMethod{oaep(sha256), oaep(sha384)}, opts: []samlidp.Option{sha2Policy}, keyTransport: rsaOAEP11, digest: sha384},
 		{name: "the policy allows none listed", methods: []saml.EncryptionMethod{oaep(sha256)}, opts: []samlidp.Option{sha2Policy}, refused: "algorithm policy"},
 		{name: "SHA-1 is not listed for RSA-OAEP", methods: []saml.EncryptionMethod{oaep(sha1)}, opts: []samlidp.Option{oaepSHA1}, refused: "not supported"},
 		{name: "another mask generation function", methods: []saml.EncryptionMethod{{Algorithm: rsaOAEP11, DigestAlgorithm: sha256, MGFAlgorithm: mgf + "sha1"}}, refused: "not supported"},

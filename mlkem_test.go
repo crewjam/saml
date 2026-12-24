@@ -3,6 +3,7 @@ package saml
 import (
 	"crypto"
 	"crypto/mlkem"
+	"crypto/x509"
 	"encoding/xml"
 	"net/http"
 	"testing"
@@ -69,7 +70,7 @@ func TestMLKEMEncryptionRecipient(t *testing.T) {
 	rsaKey, cert := rsaTestKey(t)
 	sp := &ServiceProvider{Key: rsaKey, Certificate: cert, ExperimentalMLKEMKeys: keys, AlgorithmPolicy: allowMLKEM}
 	kds := sp.Metadata().SPSSODescriptors[0].KeyDescriptors
-	chooseRSA := func([]EncryptionMethod) (xmlenc.Encrypter, error) { return xmlenc.OAEP(), nil }
+	chooseRSA := func([]EncryptionMethod, *x509.Certificate) (xmlenc.Encrypter, error) { return xmlenc.OAEP(), nil }
 
 	encrypter, got, err := allowMLKEM.encryptionRecipient(kds, chooseRSA)
 	assert.NilError(t, err)

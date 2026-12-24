@@ -605,8 +605,8 @@ type ServiceProvider struct {
 	// the IDP metadata lists in the EncryptionMethods of its encryption key
 	// and that AlgorithmPolicy allows (see AlgorithmPolicy). The key is
 	// encrypted with XML Encryption 1.1 RSA-OAEP
-	// (http://www.w3.org/2009/xmlenc11#rsa-oaep) using SHA-256, SHA-384 or
-	// SHA-512, whichever comes first among those it lists, or with
+	// (http://www.w3.org/2009/xmlenc11#rsa-oaep) using SHA-512, SHA-384 or
+	// SHA-256, whichever comes first among those it lists, or with
 	// RSA-OAEP-MGF1P and a SHA-1 digest if it does not list that algorithm.
 	// The block cipher is AES-GCM (256, 192 then 128 bit keys) before
 	// AES-CBC. If the metadata lists none of them, AES-256-GCM is used; set
@@ -3489,8 +3489,8 @@ func (sp *ServiceProvider) idpEncryptionRecipient() (xmlenc.Encrypter, *x509.Cer
 	for _, idpSSODescriptor := range sp.IDPMetadata.IDPSSODescriptors {
 		keyDescriptors = append(keyDescriptors, idpSSODescriptor.KeyDescriptors...)
 	}
-	encrypter, cert, err := sp.AlgorithmPolicy.encryptionRecipient(keyDescriptors, func(methods []EncryptionMethod) (xmlenc.Encrypter, error) {
-		return identifierEncrypter(sp.LogoutNameIDEncrypter, methods, sp.AlgorithmPolicy), nil
+	encrypter, cert, err := sp.AlgorithmPolicy.encryptionRecipient(keyDescriptors, func(methods []EncryptionMethod, recipient *x509.Certificate) (xmlenc.Encrypter, error) {
+		return identifierEncrypter(sp.LogoutNameIDEncrypter, methods, recipient, sp.AlgorithmPolicy), nil
 	})
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, classify(errors.New("cannot find an encryption certificate in the IDP SSO descriptor"), ErrMissingElement)

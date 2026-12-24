@@ -46,7 +46,7 @@ func (e mlkemEncrypter) Encrypt(_ interface{}, plaintext []byte, nonce []byte) (
 // It returns os.ErrNotExist if there is no key to encrypt to. If there is
 // only an ML-KEM key that cannot be used, it returns another error, so that
 // what was to be encrypted is not sent in the clear.
-func (p *AlgorithmPolicy) encryptionRecipient(keyDescriptors []KeyDescriptor, chooseRSA func([]EncryptionMethod) (xmlenc.Encrypter, error)) (xmlenc.Encrypter, *x509.Certificate, error) {
+func (p *AlgorithmPolicy) encryptionRecipient(keyDescriptors []KeyDescriptor, chooseRSA func([]EncryptionMethod, *x509.Certificate) (xmlenc.Encrypter, error)) (xmlenc.Encrypter, *x509.Certificate, error) {
 	var refused error
 	for _, use := range []string{"encryption", ""} {
 		for _, keyDescriptor := range keyDescriptors {
@@ -74,7 +74,7 @@ func (p *AlgorithmPolicy) encryptionRecipient(keyDescriptors []KeyDescriptor, ch
 	if err != nil {
 		return nil, nil, err
 	}
-	encrypter, err := chooseRSA(methods)
+	encrypter, err := chooseRSA(methods, cert)
 	return encrypter, cert, err
 }
 

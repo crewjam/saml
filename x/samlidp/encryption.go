@@ -41,12 +41,13 @@ var EnableInsecureAESCBC Option = optionFunc(func(c *Config, _ *configOptions) {
 // http://www.w3.org/2009/xmlenc11#rsa-oaep. Pass it to New.
 //
 // By default the IdP encrypts the key of each encrypted assertion or NameID
-// with XML Encryption 1.1 RSA-OAEP using SHA-256 for both the digest and
-// MGF1, and refuses to encrypt to an SP whose metadata lists only key
-// transport algorithms that need SHA-1. If the SP's metadata names the
-// digests it supports with RSA-OAEP, in the ds:DigestMethod of an
-// EncryptionMethod, or WithAlgorithmPolicy limits them, the digest is the
-// first of SHA-256, SHA-384 and SHA-512 that both allow. An SP whose
+// with XML Encryption 1.1 RSA-OAEP using a SHA-2 digest for both the digest
+// and MGF1, and refuses to encrypt to an SP whose metadata lists only key
+// transport algorithms that need SHA-1. If the SP's metadata lists
+// http://www.w3.org/2009/xmlenc11#rsa-oaep, the digest is the strongest of
+// SHA-512, SHA-384 and SHA-256 that it names for it, in the ds:DigestMethod
+// of an EncryptionMethod, or SHA-512 if it names none, among those that
+// WithAlgorithmPolicy allows. An SP whose
 // metadata lists no key transport algorithm gets RSA-OAEP with SHA-256,
 // even with this option: one that cannot decrypt it needs its metadata to
 // list rsa-oaep-mgf1p. RSA PKCS#1 v1.5 key transport is never used.
@@ -118,11 +119,12 @@ func (p encryptionPolicy) encrypterFunc(configured xmlenc.Encrypter, fn func([]s
 // its encryption key, or an error if p allows none of the algorithms it
 // lists.
 //
-// The key transport is the first of these that algorithms allows and that
-// methods lists (see saml.EncryptionMethod.ListsKeyTransport), or the first
-// that algorithms allows if methods lists no key transport: XML Encryption
-// 1.1 RSA-OAEP with SHA-256, SHA-384 and SHA-512 and then, if p allows
-// SHA-1, RSA-OAEP-MGF1P with the same digests and with SHA-1. The block
+// The key transport is the strongest that algorithms allows and that
+// methods lists (see saml.EncryptionMethod.ListsKeyTransport): XML
+// Encryption 1.1 RSA-OAEP with SHA-512, SHA-384 and SHA-256 and then, if p
+// allows SHA-1, RSA-OAEP-MGF1P with the same digests and with SHA-1. If
+// methods lists no key transport, it is RSA-OAEP with SHA-256, or with the
+// strongest digest that algorithms allows if it does not allow that. The block
 // cipher is chosen in the same way, from gcmBlockCiphers and then, if p
 // allows AES-CBC, cbcBlockCiphers.
 //
@@ -146,18 +148,20 @@ func (p encryptionPolicy) choose(methods []saml.EncryptionMethod, algorithms *sa
 		return algorithms.CheckKeyTransport(e.Algorithm(), e.DigestMethod.Algorithm()) == nil
 	}
 
-	keyTransports := []xmlenc.RSA{xmlenc.OAEP_SHA256(), xmlenc.OAEP_SHA384(), xmlenc.OAEP_SHA512()}
+	keyTransports := []xmlenc.RSA{xmlenc.OAEP_SHA512(), xmlenc.OAEP_SHA384(), xmlenc.OAEP_SHA256()}
 	if p.allowSHA1 {
-		for _, digest := range []xmlenc.DigestMethod{xmlenc.SHA256, xmlenc.SHA384, xmlenc.SHA512, xmlenc.SHA1} {
+		for _, digest := range []xmlenc.DigestMethod{xmlenc.SHA512, xmlenc.SHA384, xmlenc.SHA256, xmlenc.SHA1} {
 			e := xmlenc.OAEP()
 			e.DigestMethod = digest
 			keyTransports = append(keyTransports, e)
 		}
 	}
 	if !listed[algorithmRSAOAEP11] && !listed[algorithmRSAOAEPMGF1P] && !listed[algorithmRSA15] {
-		// No key transport is listed, so the SP gets RSA-OAEP with a SHA-2
-		// digest, whatever p allows.
-		lists = func(e xmlenc.RSA) bool { return e.Algorithm() == algorithmRSAOAEP11 }
+		// No key transport is listed, so the SP gets RSA-OAEP with SHA-256,
+		// as always and whatever p allows, or with the strongest digest
+		// that algorithms allows if it does not allow SHA-256.
+		keyTransports = []xmlenc.RSA{xmlenc.OAEP_SHA256(), xmlenc.OAEP_SHA512(), xmlenc.OAEP_SHA384()}
+		lists = func(xmlenc.RSA) bool { return true }
 	}
 	enc, ok := first(keyTransports, lists, allows)
 	switch {

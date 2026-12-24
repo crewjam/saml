@@ -178,9 +178,9 @@ type IdentityProvider struct {
 	AssertionMaker          AssertionMaker
 
 	// SignatureMethod is the signature method of everything the IdP signs.
-	// If it is empty, it is the one that suits the key best among those
-	// that AlgorithmPolicy allows and that the service provider's metadata
-	// says it supports, if it says so (see
+	// If it is empty, it is the strongest of those that AlgorithmPolicy
+	// allows and that the service provider's metadata says it supports, if
+	// it says so, and otherwise the one that suits the key (see
 	// AlgorithmPolicy.DefaultSignatureMethod).
 	SignatureMethod string
 
@@ -330,8 +330,8 @@ type IdentityProvider struct {
 	// the service provider's metadata lists in the EncryptionMethods of its
 	// encryption key and that AlgorithmPolicy allows (see AlgorithmPolicy).
 	// The key is encrypted with XML Encryption 1.1 RSA-OAEP
-	// (http://www.w3.org/2009/xmlenc11#rsa-oaep) using SHA-256, SHA-384 or
-	// SHA-512, whichever comes first among those it lists. If it does not
+	// (http://www.w3.org/2009/xmlenc11#rsa-oaep) using SHA-512, SHA-384 or
+	// SHA-256, whichever comes first among those it lists. If it does not
 	// list that algorithm, RSA-OAEP-MGF1P with a SHA-1 digest is used, which
 	// every implementation supports. The block cipher is AES-GCM (256, 192
 	// then 128 bit keys) before AES-CBC. If it lists none of them,
@@ -2162,10 +2162,10 @@ func (req *IdpAuthnRequest) algorithmPolicy() *AlgorithmPolicy {
 
 // assertionEncrypter returns the Encrypter for the assertion of req, and
 // the EncryptedIDs in it, given methods, the EncryptionMethods the service
-// provider lists for its encryption key: IDP.AssertionEncrypter if it is
+// provider lists for its encryption key, that of recipient: IDP.AssertionEncrypter if it is
 // set, else what IDP.AssertionEncrypterFunc returns if that is set, else
 // the default of assertionEncrypter.
-func (req *IdpAuthnRequest) assertionEncrypter(methods []EncryptionMethod) (xmlenc.Encrypter, error) {
+func (req *IdpAuthnRequest) assertionEncrypter(methods []EncryptionMethod, recipient *x509.Certificate) (xmlenc.Encrypter, error) {
 	if req.IDP != nil && req.IDP.AssertionEncrypter == nil && req.IDP.AssertionEncrypterFunc != nil {
 		return req.IDP.AssertionEncrypterFunc(slices.Clone(methods))
 	}
@@ -2173,21 +2173,21 @@ func (req *IdpAuthnRequest) assertionEncrypter(methods []EncryptionMethod) (xmle
 	if req.IDP != nil {
 		configured = req.IDP.AssertionEncrypter
 	}
-	return assertionEncrypter(configured, methods, req.algorithmPolicy()), nil
+	return assertionEncrypter(configured, methods, recipient, req.algorithmPolicy()), nil
 }
 
 // assertionEncrypter returns the Encrypter for an assertion: configured, if
 // it is set, and otherwise the one that policy chooses from methods, the
 // EncryptionMethods the service provider's metadata lists for its
-// encryption key (see AlgorithmPolicy.chooseEncrypter). A service provider
-// that lists no block cipher gets AES-128-CBC, as before, since many
-// service providers that do not list their algorithms cannot decrypt
-// AES-GCM.
-func assertionEncrypter(configured xmlenc.Encrypter, methods []EncryptionMethod, policy *AlgorithmPolicy) xmlenc.Encrypter {
+// encryption key, that of recipient (see AlgorithmPolicy.chooseEncrypter). A
+// service provider that lists no block cipher gets AES-128-CBC, as before,
+// since many service providers that do not list their algorithms cannot
+// decrypt AES-GCM.
+func assertionEncrypter(configured xmlenc.Encrypter, methods []EncryptionMethod, recipient *x509.Certificate, policy *AlgorithmPolicy) xmlenc.Encrypter {
 	if configured != nil {
 		return configured
 	}
-	return policy.chooseEncrypter(methods, xmlenc.AES128CBC)
+	return policy.chooseEncrypter(methods, recipient, xmlenc.AES128CBC)
 }
 
 // IdpAuthnRequestForm contans HTML form information to be submitted to the

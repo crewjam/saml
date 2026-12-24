@@ -237,12 +237,12 @@ func TestAlgorithmPolicyEncrypting(t *testing.T) {
 	methods := []EncryptionMethod{{Algorithm: xmlenc.AES128CBC.Algorithm()}, {Algorithm: xmlenc.AES256CBC.Algorithm()}}
 	strict := CNSA1AlgorithmPolicy()
 	strict.MinRSAKeySize = 0
-	for name, choose := range map[string]func(xmlenc.Encrypter, []EncryptionMethod, *AlgorithmPolicy) xmlenc.Encrypter{
+	for name, choose := range map[string]func(xmlenc.Encrypter, []EncryptionMethod, *x509.Certificate, *AlgorithmPolicy) xmlenc.Encrypter{
 		"assertion": assertionEncrypter, "identifier": identifierEncrypter,
 	} {
 		// What is chosen, whatever the metadata lists, is what the policy allows.
 		for _, methods := range [][]EncryptionMethod{nil, methods} {
-			el, err := strict.encrypt(choose(nil, methods, strict), cert, []byte("<x/>"))
+			el, err := strict.encrypt(choose(nil, methods, cert, strict), cert, []byte("<x/>"))
 			assert.NilError(t, err, name)
 			assert.Check(t, is.Equal(encryptionAlgorithm(el), xmlenc.AES256GCM.Algorithm()), name)
 			assert.Check(t, is.Equal(encryptionAlgorithm(el.FindElement(".//EncryptedKey")), algorithmRSAOAEP11), name)
@@ -254,7 +254,7 @@ func TestAlgorithmPolicyEncrypting(t *testing.T) {
 	_, err = strict.encrypt(xmlenc.OAEP(), cert, []byte("<x/>"))
 	assert.Check(t, is.ErrorIs(err, ErrUnsupported), "a configured encrypter is checked")
 	allowNothing := &AlgorithmPolicy{BlockCiphers: []string{}}
-	_, err = allowNothing.encrypt(assertionEncrypter(nil, nil, allowNothing), cert, []byte("<x/>"))
+	_, err = allowNothing.encrypt(assertionEncrypter(nil, nil, cert, allowNothing), cert, []byte("<x/>"))
 	assert.Check(t, is.ErrorIs(err, ErrUnsupported))
 }
 
@@ -308,8 +308,8 @@ func TestAlgorithmPolicyMetadata(t *testing.T) {
 	gcm := []EncryptionMethod{{Algorithm: xmlenc.AES256GCM.Algorithm()}, {Algorithm: xmlenc.AES192GCM.Algorithm()}, {Algorithm: xmlenc.AES128GCM.Algorithm()}}
 	cnsa := []EncryptionMethod{
 		{Algorithm: xmlenc.AES256GCM.Algorithm()},
-		{Algorithm: algorithmRSAOAEP11, DigestAlgorithm: sha384, MGFAlgorithm: mgf + "sha384"},
 		{Algorithm: algorithmRSAOAEP11, DigestAlgorithm: sha512, MGFAlgorithm: mgf + "sha512"},
+		{Algorithm: algorithmRSAOAEP11, DigestAlgorithm: sha384, MGFAlgorithm: mgf + "sha384"},
 	}
 	for _, tc := range []struct {
 		name   string
@@ -356,14 +356,14 @@ func TestAlgorithmPolicyPeerEncryptsAsPublished(t *testing.T) {
 	recipient, methods, err := encryptionKey(md.SPSSODescriptors[0].KeyDescriptors)
 	assert.NilError(t, err)
 
-	for name, choose := range map[string]func(xmlenc.Encrypter, []EncryptionMethod, *AlgorithmPolicy) xmlenc.Encrypter{
+	for name, choose := range map[string]func(xmlenc.Encrypter, []EncryptionMethod, *x509.Certificate, *AlgorithmPolicy) xmlenc.Encrypter{
 		"assertion": assertionEncrypter, "identifier": identifierEncrypter,
 	} {
-		el, err := (*AlgorithmPolicy)(nil).encrypt(choose(nil, methods, nil), recipient, []byte("<x/>"))
+		el, err := (*AlgorithmPolicy)(nil).encrypt(choose(nil, methods, recipient, nil), recipient, []byte("<x/>"))
 		assert.NilError(t, err, name)
 		keyMethod := el.FindElement(".//EncryptedKey/EncryptionMethod")
 		assert.Check(t, is.Equal(keyMethod.SelectAttrValue("Algorithm", ""), algorithmRSAOAEP11), name)
-		assert.Check(t, is.Equal(keyMethod.FindElement("./DigestMethod").SelectAttrValue("Algorithm", ""), xmlenc.SHA384.Algorithm()), name)
+		assert.Check(t, is.Equal(keyMethod.FindElement("./DigestMethod").SelectAttrValue("Algorithm", ""), xmlenc.SHA512.Algorithm()), name)
 		encrypted := etree.NewElement("saml:EncryptedAssertion")
 		encrypted.AddChild(el)
 		plaintext, err := sp.decryptElement(encrypted)
@@ -395,7 +395,7 @@ func TestMetadataOrderIsOrderOfChoice(t *testing.T) {
 					rest = append(rest, other)
 				}
 			}
-			chosen := (*AlgorithmPolicy)(nil).chooseEncrypter(rest, xmlenc.AES128CBC)
+			chosen := (*AlgorithmPolicy)(nil).chooseEncrypter(rest, nil, xmlenc.AES128CBC)
 			if !isKeyTransport(m) {
 				assert.Check(t, is.Equal(chosen.BlockCipher.Algorithm(), m.Algorithm), name)
 				continue
@@ -432,23 +432,23 @@ func TestChooseEncrypter(t *testing.T) {
 		{"an older service provider", nil, []EncryptionMethod{m(cbc128), m(cbc256), m(mgf1p)}, mgf1p, sha1, cbc256},
 		{"AES-192 before AES-128", nil, []EncryptionMethod{m(gcm128), m(xmlenc.AES192GCM.Algorithm())}, mgf1p, sha1, xmlenc.AES192GCM.Algorithm()},
 		{"only PKCS#1 v1.5 listed", nil, []EncryptionMethod{m(pkcs1)}, mgf1p, sha1, cbc128},
-		{"the best listed, not the first", nil, []EncryptionMethod{m(cbc128), m(gcm128), m(gcm256), m(mgf1p), m(oaep)}, oaep, sha256, gcm256},
+		{"the strongest listed, not the first", nil, []EncryptionMethod{m(cbc128), m(gcm128), m(gcm256), m(mgf1p), m(oaep)}, oaep, sha512, gcm256},
 		{"the digest listed", nil, []EncryptionMethod{{Algorithm: oaep, DigestAlgorithm: sha512, MGFAlgorithm: mgf + "sha512"}}, oaep, sha512, cbc128},
-		{"the best digest listed", nil, []EncryptionMethod{{Algorithm: oaep, DigestAlgorithm: sha512}, {Algorithm: oaep, DigestAlgorithm: sha384}}, oaep, sha384, cbc128},
+		{"the strongest digest listed", nil, []EncryptionMethod{{Algorithm: oaep, DigestAlgorithm: sha256}, {Algorithm: oaep, DigestAlgorithm: sha384}}, oaep, sha384, cbc128},
 		{"the other identifier of SHA-384", nil, []EncryptionMethod{{Algorithm: oaep, DigestAlgorithm: algorithmXMLEncSHA384}}, oaep, sha384, cbc128},
 		{"a mask generation function with another digest", nil, []EncryptionMethod{{Algorithm: oaep, DigestAlgorithm: sha256, MGFAlgorithm: mgf + "sha1"}, m(mgf1p)}, mgf1p, sha1, cbc128},
 		{"an unknown mask generation function", nil, []EncryptionMethod{{Algorithm: oaep, MGFAlgorithm: "urn:x"}}, mgf1p, sha1, cbc128},
 		{"mgf1p with a digest", nil, []EncryptionMethod{{Algorithm: mgf1p, DigestAlgorithm: sha256}}, mgf1p, sha256, cbc128},
 
-		{"policy, nothing listed", strict, nil, oaep, sha384, gcm256},
-		{"policy and list", strict, []EncryptionMethod{m(gcm128), m(gcm256), {Algorithm: oaep, DigestAlgorithm: sha256}, {Algorithm: oaep, DigestAlgorithm: sha512}}, oaep, sha512, gcm256},
-		{"policy, any digest listed", strict, []EncryptionMethod{m(mgf1p), m(oaep)}, oaep, sha384, gcm256},
-		{"policy, nothing listed is allowed", strict, []EncryptionMethod{m(cbc128), m(mgf1p), {Algorithm: oaep, DigestAlgorithm: sha256}}, oaep, sha384, gcm256},
+		{"policy, nothing listed", strict, nil, oaep, sha512, gcm256},
+		{"policy and list", strict, []EncryptionMethod{m(gcm128), m(gcm256), {Algorithm: oaep, DigestAlgorithm: sha256}, {Algorithm: oaep, DigestAlgorithm: sha384}}, oaep, sha384, gcm256},
+		{"policy, any digest listed", strict, []EncryptionMethod{m(mgf1p), m(oaep)}, oaep, sha512, gcm256},
+		{"policy, nothing listed is allowed", strict, []EncryptionMethod{m(cbc128), m(mgf1p), {Algorithm: oaep, DigestAlgorithm: sha256}}, oaep, sha512, gcm256},
 		{"policy allows the default", &AlgorithmPolicy{KeyTransportDigests: []string{sha1}, BlockCiphers: []string{cbc128, gcm128}}, nil, mgf1p, sha1, cbc128},
 		{"policy allows only SHA-1, peer lists only SHA-2", &AlgorithmPolicy{KeyTransportDigests: []string{sha1}}, []EncryptionMethod{{Algorithm: oaep, DigestAlgorithm: sha256}}, mgf1p, sha1, cbc128},
 	}
 	for _, tc := range cases {
-		encrypter := tc.policy.chooseEncrypter(tc.methods, xmlenc.AES128CBC)
+		encrypter := tc.policy.chooseEncrypter(tc.methods, nil, xmlenc.AES128CBC)
 		got := []string{encrypter.Algorithm(), encrypter.DigestMethod.Algorithm(), encrypter.BlockCipher.Algorithm()}
 		assert.Check(t, is.DeepEqual(got, []string{tc.keyTransport, tc.digest, tc.cipher}), tc.name)
 	}
@@ -465,17 +465,40 @@ func TestChooseEncrypter(t *testing.T) {
 	for i, policy := range policies {
 		for _, tc := range cases {
 			for _, fallback := range []xmlenc.BlockCipher{xmlenc.AES128CBC, xmlenc.AES256GCM} {
-				encrypter := policy.chooseEncrypter(tc.methods, fallback)
+				encrypter := policy.chooseEncrypter(tc.methods, cert, fallback)
 				assert.Check(t, policy.CheckKeyTransport(encrypter.Algorithm(), encrypter.DigestMethod.Algorithm()), "policy %d, %s", i, tc.name)
 				assert.Check(t, policy.CheckBlockCipher(encrypter.BlockCipher.Algorithm()), "policy %d, %s", i, tc.name)
 			}
 		}
 	}
 
+	// A digest that leaves no room for the content key in the recipient's
+	// RSA key is not chosen: SHA-256 is the longest that fits 1024 bits.
+	small := &x509.Certificate{PublicKey: &rsa.PublicKey{N: mustKey(t, 1024).N, E: 65537}}
+	medium := &x509.Certificate{PublicKey: &rsa.PublicKey{N: mustKey(t, 1280).N, E: 65537}}
+	for _, tc := range []struct {
+		recipient *x509.Certificate
+		methods   []EncryptionMethod
+		want      string
+	}{
+		{small, []EncryptionMethod{m(oaep)}, sha256},
+		{medium, []EncryptionMethod{m(oaep)}, sha384},
+		{cert, []EncryptionMethod{m(oaep)}, sha512},
+		{small, []EncryptionMethod{{Algorithm: oaep, DigestAlgorithm: sha512}, m(mgf1p)}, sha1},
+	} {
+		encrypter := (*AlgorithmPolicy)(nil).chooseEncrypter(tc.methods, tc.recipient, xmlenc.AES256GCM)
+		assert.Check(t, is.Equal(encrypter.DigestMethod.Algorithm(), tc.want))
+		if tc.recipient != cert {
+			continue
+		}
+		_, err := (*AlgorithmPolicy)(nil).encrypt(encrypter, cert, []byte("<x/>"))
+		assert.Check(t, err)
+	}
+
 	// A policy that allows nothing leaves nothing to choose: the default is
 	// returned, and refused.
 	for _, policy := range []*AlgorithmPolicy{{KeyTransports: []string{}}, {KeyTransportDigests: []string{}}, {BlockCiphers: []string{}}, {KeyTransports: []string{pkcs1}}} {
-		_, err := policy.encrypt(policy.chooseEncrypter([]EncryptionMethod{m(gcm256), m(oaep)}, xmlenc.AES128CBC), cert, []byte("<x/>"))
+		_, err := policy.encrypt(policy.chooseEncrypter([]EncryptionMethod{m(gcm256), m(oaep)}, cert, xmlenc.AES128CBC), cert, []byte("<x/>"))
 		assert.Check(t, is.ErrorIs(err, ErrUnsupported))
 	}
 }
