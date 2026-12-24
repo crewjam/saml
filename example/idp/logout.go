@@ -125,6 +125,9 @@ func (p *identityProvider) sloResponse(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &bad):
 		log.Printf("%q could not log the user out: %q", progress.current, bad.Status)
 		progress.partial = true
+	case errors.Is(err, idpslo.ErrPartialLogout):
+		log.Printf("%q could not end every session of the user", progress.current)
+		progress.partial = true
 	case err != nil:
 		log.Printf("refused a LogoutResponse: %v", err)
 		http.Error(w, "invalid logout response", http.StatusBadRequest)
