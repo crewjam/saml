@@ -836,7 +836,7 @@ type IDPSSODescriptor struct {
 	NameIDMappingServices      []Endpoint  `xml:"NameIDMappingService"`
 	AssertionIDRequestServices []Endpoint  `xml:"AssertionIDRequestService"`
 	AttributeProfiles          []string    `xml:"AttributeProfile"`
-	Attributes                 []Attribute `xml:"Attribute"`
+	Attributes                 []Attribute `xml:"urn:oasis:names:tc:SAML:2.0:assertion Attribute"`
 }
 
 // MarshalXML implements xml.Marshaler
@@ -883,6 +883,8 @@ func (m *IDPSSODescriptor) UnmarshalXML(d *xml.Decoder, start xml.StartElement) 
 		ValidUntil    *RelaxedTime     `xml:"validUntil,attr,omitempty"`
 		CacheDuration Duration         `xml:"cacheDuration,attr,omitempty"`
 		Signature     *etreeElementXML `xml:"Signature"`
+		// Earlier releases of this package wrote Attributes in this namespace.
+		LegacyAttributes []Attribute `xml:"urn:oasis:names:tc:SAML:2.0:metadata Attribute"`
 		*Alias
 	}{
 		Alias: (*Alias)(m),
@@ -893,6 +895,7 @@ func (m *IDPSSODescriptor) UnmarshalXML(d *xml.Decoder, start xml.StartElement) 
 	m.XMLName = aux.XMLName
 	unmarshalRoleDescriptorAttrs(&m.RoleDescriptor, aux.ValidUntil, aux.CacheDuration)
 	m.Signature = (*etree.Element)(aux.Signature)
+	m.Attributes = append(m.Attributes, aux.LegacyAttributes...)
 	m.ArtifactResolutionServices = nil
 	for _, ep := range m.SSODescriptor.ArtifactResolutionServices {
 		endpoint := Endpoint{Binding: ep.Binding, Location: ep.Location}
@@ -1135,7 +1138,7 @@ type AttributeAuthorityDescriptor struct {
 	AssertionIDRequestServices []Endpoint     `xml:"AssertionIDRequestService"`
 	NameIDFormats              []NameIDFormat `xml:"NameIDFormat"`
 	AttributeProfiles          []string       `xml:"AttributeProfile"`
-	Attributes                 []Attribute    `xml:"Attribute"`
+	Attributes                 []Attribute    `xml:"urn:oasis:names:tc:SAML:2.0:assertion Attribute"`
 }
 
 // MarshalXML implements xml.Marshaler
@@ -1163,6 +1166,8 @@ func (m *AttributeAuthorityDescriptor) UnmarshalXML(d *xml.Decoder, start xml.St
 		ValidUntil    *RelaxedTime     `xml:"validUntil,attr,omitempty"`
 		CacheDuration Duration         `xml:"cacheDuration,attr,omitempty"`
 		Signature     *etreeElementXML `xml:"Signature"`
+		// Earlier releases of this package wrote Attributes in this namespace.
+		LegacyAttributes []Attribute `xml:"urn:oasis:names:tc:SAML:2.0:metadata Attribute"`
 		*Alias
 	}{
 		Alias: (*Alias)(m),
@@ -1172,6 +1177,7 @@ func (m *AttributeAuthorityDescriptor) UnmarshalXML(d *xml.Decoder, start xml.St
 	}
 	unmarshalRoleDescriptorAttrs(&m.RoleDescriptor, aux.ValidUntil, aux.CacheDuration)
 	m.Signature = (*etree.Element)(aux.Signature)
+	m.Attributes = append(m.Attributes, aux.LegacyAttributes...)
 	return nil
 }
 
