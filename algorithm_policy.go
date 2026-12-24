@@ -73,6 +73,8 @@ type AlgorithmPolicy struct {
 	// that RSA-OAEP key transport may use, both as its digest and in its
 	// mask generation function. The mask generation function of
 	// http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p is always SHA-1.
+	// SHA-384 has two identifiers, xmlenc.SHA384.Algorithm() and
+	// http://www.w3.org/2001/04/xmlenc#sha384: listing either allows both.
 	KeyTransportDigests []string
 
 	// AllowExperimentalMLDSA lets signatures with ML-DSA (FIPS 204), a
@@ -402,10 +404,26 @@ func (p *AlgorithmPolicy) checkKeyTransport(algorithm, digest, mgfDigest string)
 	if algorithm == algorithmRSAOAEPMGF1P {
 		mgfDigest = xmlenc.SHA1.Algorithm()
 	}
-	if err := checkListed("key transport digest", p.KeyTransportDigests, digest); err != nil {
+	if err := p.checkKeyTransportDigest("key transport digest", digest); err != nil {
 		return err
 	}
-	return checkListed("key transport mask generation digest", p.KeyTransportDigests, mgfDigest)
+	return p.checkKeyTransportDigest("key transport mask generation digest", mgfDigest)
+}
+
+// algorithmXMLEncSHA384 is the identifier of SHA-384 in XML Encryption 1.1
+// §5.8.3. xmlenc.SHA384 has the one of RFC 4051.
+const algorithmXMLEncSHA384 = "http://www.w3.org/2001/04/xmlenc#sha384"
+
+// checkKeyTransportDigest returns an error if p.KeyTransportDigests does not
+// allow digest, under either identifier if it is SHA-384.
+func (p *AlgorithmPolicy) checkKeyTransportDigest(kind, digest string) error {
+	err := checkListed(kind, p.KeyTransportDigests, digest)
+	switch {
+	case err != nil && digest == xmlenc.SHA384.Algorithm() && slices.Contains(p.KeyTransportDigests, algorithmXMLEncSHA384),
+		err != nil && digest == algorithmXMLEncSHA384 && slices.Contains(p.KeyTransportDigests, xmlenc.SHA384.Algorithm()):
+		return nil
+	}
+	return err
 }
 
 // mgfDigests maps the identifiers of mask generation functions to those of

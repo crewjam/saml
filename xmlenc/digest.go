@@ -38,9 +38,11 @@ var (
 		hash:      sha256.New,
 	}
 
-	// SHA384 implements the SHA-384 digest method. RFC 4051 section 2.1.3
-	// assigns it a URI in the XML Signature "more" namespace; XML Encryption
-	// does not define one of its own.
+	// SHA384 implements the SHA-384 digest method, with the URI that RFC 4051
+	// section 2.1.3 assigns it in the XML Signature "more" namespace. XML
+	// Encryption 1.1 section 5.8.3 gives it another, which is accepted when
+	// decrypting. It is not written, because earlier releases of this package
+	// do not know it.
 	SHA384 = digestMethod{
 		algorithm: "http://www.w3.org/2001/04/xmldsig-more#sha384",
 		hash:      sha512.New384,
@@ -56,6 +58,12 @@ var (
 	RIPEMD160 = digestMethod{
 		algorithm: "http://www.w3.org/2001/04/xmlenc#ripemd160",
 		hash:      ripemd160.New,
+	}
+
+	// xmlencSHA384 is SHA384 under its XML Encryption 1.1 URI.
+	xmlencSHA384 = digestMethod{
+		algorithm: "http://www.w3.org/2001/04/xmlenc#sha384",
+		hash:      sha512.New384,
 	}
 
 	// The URIs below were emitted by earlier releases of this package, which
@@ -81,6 +89,7 @@ func init() {
 	RegisterDigestMethod(SHA1)
 	RegisterDigestMethod(SHA256)
 	RegisterDigestMethod(SHA384)
+	RegisterDigestMethod(xmlencSHA384)
 	RegisterDigestMethod(SHA512)
 	RegisterDigestMethod(RIPEMD160)
 	RegisterDigestMethod(legacySHA256)
