@@ -1404,14 +1404,17 @@ func (sp *ServiceProvider) SignArtifactResolve(req *ArtifactResolve) error {
 	return nil
 }
 
-// SignAuthnRequest adds the `Signature` element to the `AuthnRequest`.
+// SignAuthnRequest adds the `Signature` element to the `AuthnRequest`,
+// replacing any it already has. If it fails, req is not modified.
 func (sp *ServiceProvider) SignAuthnRequest(req *AuthnRequest) error {
 
 	signingContext, err := GetSigningContext(sp)
 	if err != nil {
 		return err
 	}
-	assertionEl := req.Element()
+	unsigned := *req
+	unsigned.Signature = nil
+	assertionEl := unsigned.Element()
 
 	signedRequestEl, err := signingContext.SignEnveloped(assertionEl)
 	if err != nil {
@@ -3324,14 +3327,17 @@ func (sp *ServiceProvider) signatureVerificationCerts(el *etree.Element, metadat
 	return certs, nil
 }
 
-// SignLogoutRequest adds the `Signature` element to the `LogoutRequest`.
+// SignLogoutRequest adds the `Signature` element to the `LogoutRequest`,
+// replacing any it already has. If it fails, req is not modified.
 func (sp *ServiceProvider) SignLogoutRequest(req *LogoutRequest) error {
 	signingContext, err := sp.signingContext(sp.logoutSignatureMethod())
 	if err != nil {
 		return err
 	}
 
-	assertionEl := req.Element()
+	unsigned := *req
+	unsigned.Signature = nil
+	assertionEl := unsigned.Element()
 	signedRequestEl, err := signingContext.SignEnveloped(assertionEl)
 	if err != nil {
 		return err
@@ -3826,14 +3832,17 @@ func (r *LogoutResponse) PostWithNonce(relayState, nonce string) []byte {
 	return rv.Bytes()
 }
 
-// SignLogoutResponse adds the `Signature` element to the `LogoutResponse`.
+// SignLogoutResponse adds the `Signature` element to the `LogoutResponse`,
+// replacing any it already has. If it fails, resp is not modified.
 func (sp *ServiceProvider) SignLogoutResponse(resp *LogoutResponse) error {
 	signingContext, err := sp.signingContext(sp.logoutSignatureMethod())
 	if err != nil {
 		return err
 	}
 
-	assertionEl := resp.Element()
+	unsigned := *resp
+	unsigned.Signature = nil
+	assertionEl := unsigned.Element()
 	signedRequestEl, err := signingContext.SignEnveloped(assertionEl)
 	if err != nil {
 		return err
