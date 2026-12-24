@@ -27,7 +27,9 @@ func blockCipherOf(t *testing.T, encryptedID *etree.Element) string {
 
 func TestIdentifierEncrypter(t *testing.T) {
 	configured := &stubEncrypter{}
-	assert.Check(t, identifierEncrypter(configured, nil, nil) == xmlenc.Encrypter(configured))
+	chosen, err := identifierEncrypter(configured, nil, nil)
+	assert.NilError(t, err)
+	assert.Check(t, chosen == xmlenc.Encrypter(configured))
 
 	methods := func(algorithms ...string) []EncryptionMethod {
 		rv := make([]EncryptionMethod, 0, len(algorithms))
@@ -55,7 +57,9 @@ func TestIdentifierEncrypter(t *testing.T) {
 		{"AES-256-GCM first", methods(xmlenc.AES128GCM.Algorithm(), xmlenc.AES256GCM.Algorithm()), xmlenc.AES256GCM},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			encrypter, ok := identifierEncrypter(nil, tc.methods, nil).(xmlenc.RSA)
+			chosen, err := identifierEncrypter(nil, tc.methods, nil)
+			assert.NilError(t, err)
+			encrypter, ok := chosen.(xmlenc.RSA)
 			assert.Assert(t, ok)
 			assert.Check(t, is.Equal(tc.want.Algorithm(), encrypter.BlockCipher.Algorithm()))
 			assert.Check(t, is.Equal(xmlenc.SHA1.Algorithm(), encrypter.DigestMethod.Algorithm()))

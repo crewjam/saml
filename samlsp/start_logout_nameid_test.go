@@ -82,6 +82,33 @@ func TestHandleStartLogoutRequireSessionIndex(t *testing.T) {
 	assert.Check(t, is.Equal(http.StatusFound, resp.Code))
 }
 
+// If the IDP lists only algorithms that the NameID cannot be encrypted with,
+// the session is ended here too, but no LogoutRequest is sent.
+func TestHandleStartLogoutCannotEncryptNameID(t *testing.T) {
+	lt := newLogoutTest(t, saml.HTTPRedirectBinding)
+	lt.m.ServiceProvider.EncryptLogoutNameID = true
+	encryption := &lt.m.ServiceProvider.IDPMetadata.IDPSSODescriptors[0].KeyDescriptors[0]
+	encryption.Use = "" // For signing and encryption.
+	encryption.EncryptionMethods = []saml.EncryptionMethod{{Algorithm: "http://www.w3.org/2001/04/xmlenc#rsa-1_5"}}
+	var errs []error
+	lt.m.OnError = func(w http.ResponseWriter, _ *http.Request, err error) {
+		errs = append(errs, err)
+		w.WriteHeader(http.StatusInternalServerError)
+	}
+
+	resp := lt.startLogout(context.Background(), lt.fullNameIDCookie(t, "index-1"))
+	assert.Assert(t, is.Len(errs, 1))
+	assert.Check(t, is.ErrorIs(errs[0], saml.ErrUnsupported))
+	assert.Check(t, is.Equal(http.StatusInternalServerError, resp.Code))
+	assert.Check(t, is.Equal("", resp.Header().Get("Location")))
+	assertSessionDeleted(t, lt, resp)
+
+	encryption.EncryptionMethods[0].Algorithm = "http://www.w3.org/2009/xmlenc11#rsa-oaep"
+	resp = lt.startLogout(context.Background(), lt.fullNameIDCookie(t, "index-1"))
+	assert.Check(t, is.Len(errs, 1))
+	assert.Check(t, is.Equal(http.StatusFound, resp.Code))
+}
+
 // Without IDP metadata there is nowhere to send a LogoutRequest: only the
 // local session is ended.
 func TestHandleStartLogoutFullNameIDWithoutIDPMetadata(t *testing.T) {

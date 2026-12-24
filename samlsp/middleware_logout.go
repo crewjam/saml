@@ -191,9 +191,10 @@ func (m *Middleware) startFrontChannelLogout(w http.ResponseWriter, r *http.Requ
 	logoutRequest, err := m.ServiceProvider.MakeLogoutRequest(
 		m.ServiceProvider.GetSLOBindingLocation(binding), nameID, opts...)
 	if err != nil {
-		// Without a SessionIndex to send, trying again cannot help: end the
-		// local session, or the user could not log out at all.
-		if deleteSession && errors.Is(err, saml.ErrMissingElement) {
+		// Without a SessionIndex to send, or an algorithm to encrypt the
+		// NameID with, trying again cannot help: end the local session, or
+		// the user could not log out at all.
+		if deleteSession && (errors.Is(err, saml.ErrMissingElement) || errors.Is(err, saml.ErrUnsupported)) {
 			if deleteErr := m.Session.DeleteSession(w, r); deleteErr != nil {
 				err = errors.Join(err, deleteErr)
 			}

@@ -235,12 +235,19 @@ func TestAlgorithmPolicyEncrypting(t *testing.T) {
 	methods := []EncryptionMethod{{Algorithm: xmlenc.AES128CBC.Algorithm()}, {Algorithm: xmlenc.AES256CBC.Algorithm()}}
 	strict := CNSA1AlgorithmPolicy()
 	strict.MinRSAKeySize = 0
-	for name, choose := range map[string]func(xmlenc.Encrypter, []EncryptionMethod, *AlgorithmPolicy) xmlenc.Encrypter{
+	for name, choose := range map[string]func(xmlenc.Encrypter, []EncryptionMethod, *AlgorithmPolicy) (xmlenc.Encrypter, error){
 		"assertion": assertionEncrypter, "identifier": identifierEncrypter,
 	} {
-		// What is chosen, whatever the metadata lists, is what the policy allows.
-		for _, methods := range [][]EncryptionMethod{nil, methods} {
-			el, err := strict.encrypt(choose(nil, methods, strict), cert, []byte("<x/>"))
+		// What is chosen, whatever the metadata lists, is what the policy
+		// allows. If the metadata lists block ciphers, but none that the
+		// policy allows, nothing is chosen: the recipient may be sent others
+		// only if it lists none (Metadata Profile for Algorithm Support §2.5).
+		_, err := choose(nil, methods, strict)
+		assert.Check(t, is.ErrorIs(err, ErrUnsupported), name)
+		for _, methods := range [][]EncryptionMethod{nil, append(methods, EncryptionMethod{Algorithm: xmlenc.AES256GCM.Algorithm()})} {
+			encrypter, err := choose(nil, methods, strict)
+			assert.NilError(t, err, name)
+			el, err := strict.encrypt(encrypter, cert, []byte("<x/>"))
 			assert.NilError(t, err, name)
 			assert.Check(t, is.Equal(encryptionAlgorithm(el), xmlenc.AES256GCM.Algorithm()), name)
 			assert.Check(t, is.Equal(encryptionAlgorithm(el.FindElement(".//EncryptedKey")), algorithmRSAOAEP11), name)
@@ -252,7 +259,9 @@ func TestAlgorithmPolicyEncrypting(t *testing.T) {
 	_, err = strict.encrypt(xmlenc.OAEP(), cert, []byte("<x/>"))
 	assert.Check(t, is.ErrorIs(err, ErrUnsupported), "a configured encrypter is checked")
 	allowNothing := &AlgorithmPolicy{BlockCiphers: []string{}}
-	_, err = allowNothing.encrypt(assertionEncrypter(nil, nil, allowNothing), cert, []byte("<x/>"))
+	encrypter, err := assertionEncrypter(nil, nil, allowNothing)
+	assert.NilError(t, err)
+	_, err = allowNothing.encrypt(encrypter, cert, []byte("<x/>"))
 	assert.Check(t, is.ErrorIs(err, ErrUnsupported))
 }
 
@@ -305,6 +314,8 @@ func TestAlgorithmPolicyMetadata(t *testing.T) {
 	_, methods, err := encryptionKey(sp.Metadata().SPSSODescriptors[0].KeyDescriptors)
 	assert.NilError(t, err)
 	assert.Check(t, is.DeepEqual(methods, []EncryptionMethod{
-		{Algorithm: xmlenc.AES256GCM.Algorithm()}, {Algorithm: algorithmRSAOAEP11},
+		{Algorithm: xmlenc.AES256GCM.Algorithm()},
+		{Algorithm: algorithmRSAOAEP11, DigestMethod: xmlenc.SHA384.Algorithm(), MGF: mgfSHA384},
+		{Algorithm: algorithmRSAOAEP11, DigestMethod: xmlenc.SHA512.Algorithm(), MGF: mgfSHA512},
 	}))
 }

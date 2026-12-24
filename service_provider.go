@@ -601,12 +601,11 @@ type ServiceProvider struct {
 	//	enc.BlockCipher = xmlenc.AES256GCM
 	//	sp.LogoutNameIDEncrypter = enc
 	//
-	// When nil, RSA-OAEP-MGF1P with a SHA-1 digest is used with the
-	// strongest block cipher that the IDP metadata lists in the
-	// EncryptionMethods of its encryption key: AES-GCM (256, 128 then 192
-	// bit keys) before AES-CBC. If the metadata lists none of them,
-	// AES-256-GCM is used; set LogoutNameIDEncrypter for an IDP that cannot
-	// decrypt AES-GCM and does not say so in its metadata.
+	// When nil, the algorithms are chosen from the EncryptionMethods that
+	// the IDP metadata lists for its encryption key, as for
+	// IdentityProvider.LogoutNameIDEncrypter. If the metadata lists no block
+	// cipher, AES-256-GCM is used; set LogoutNameIDEncrypter for an IDP that
+	// cannot decrypt AES-GCM and does not say so in its metadata.
 	LogoutNameIDEncrypter xmlenc.Encrypter
 
 	// LimitRelayStateLength, if true, makes the calls that start an exchange
@@ -3498,7 +3497,7 @@ func (sp *ServiceProvider) idpEncryptionRecipient() (xmlenc.Encrypter, *x509.Cer
 		keyDescriptors = append(keyDescriptors, idpSSODescriptor.KeyDescriptors...)
 	}
 	encrypter, cert, err := sp.AlgorithmPolicy.encryptionRecipient(keyDescriptors, func(methods []EncryptionMethod) (xmlenc.Encrypter, error) {
-		return identifierEncrypter(sp.LogoutNameIDEncrypter, methods, sp.AlgorithmPolicy), nil
+		return identifierEncrypter(sp.LogoutNameIDEncrypter, methods, sp.AlgorithmPolicy)
 	})
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, classify(errors.New("cannot find an encryption certificate in the IDP SSO descriptor"), ErrMissingElement)

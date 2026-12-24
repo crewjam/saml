@@ -325,14 +325,21 @@ type IdentityProvider struct {
 	// The service provider must support the algorithms chosen; those it
 	// supports are usually listed in its metadata.
 	//
-	// When nil, assertions are encrypted with RSA-OAEP-MGF1P using a SHA-1
-	// digest and the strongest block cipher that the service provider's
-	// metadata lists in the EncryptionMethods of its encryption key: AES-GCM
-	// (256, 128 then 192 bit keys) before AES-CBC. If it lists none of
-	// them, AES-128-CBC is used, for compatibility with existing service
-	// providers. CBC has no integrity protection; set AssertionEncrypter (or
-	// AssertionEncrypterFunc) to use AES-GCM with service providers that
-	// support it but do not say so.
+	// When nil, the algorithms are chosen from those that the service
+	// provider's metadata lists in the EncryptionMethods of its encryption
+	// key, and that AlgorithmPolicy allows. The key transport is the first
+	// RSA-OAEP listed, with the digest stated there, or else SHA-1 for
+	// RSA-OAEP-MGF1P and SHA-256 for that of XML Encryption 1.1. The block
+	// cipher is the strongest listed: AES-GCM (256, 128 then 192 bit keys)
+	// before AES-CBC. It is an error, ErrUnsupported, if only algorithms
+	// that cannot be used are listed.
+	//
+	// If the metadata lists no key transport, RSA-OAEP-MGF1P with a SHA-1
+	// digest is used, and if it lists no block cipher, AES-128-CBC, for
+	// compatibility with existing service providers, or what
+	// AlgorithmPolicy allows instead. CBC has no integrity protection; set
+	// AssertionEncrypter (or AssertionEncrypterFunc) to use AES-GCM with
+	// service providers that support it but do not say so.
 	//
 	// It also encrypts the EncryptedID that MakeAssertionEl issues in place
 	// of the Subject's NameID when the AuthnRequest asks for the encrypted
@@ -516,11 +523,9 @@ type IdentityProvider struct {
 
 	// LogoutNameIDEncrypter, if set, encrypts the NameID of the
 	// LogoutRequests the IdP sends (see EncryptLogoutNameID). It is passed
-	// the service provider's *x509.Certificate as the key. When nil,
-	// RSA-OAEP-MGF1P with a SHA-1 digest is used with the strongest block
-	// cipher that the service provider's metadata lists in the
-	// EncryptionMethods of its encryption key: AES-GCM (256, 128 then 192
-	// bit keys) before AES-CBC, or AES-256-GCM if it lists none of them.
+	// the service provider's *x509.Certificate as the key. When nil, the
+	// algorithms are chosen as for AssertionEncrypter, except that the block
+	// cipher is AES-256-GCM if none is listed.
 	LogoutNameIDEncrypter xmlenc.Encrypter
 
 	// LogoutNameIDEncrypterFunc, if set and LogoutNameIDEncrypter is nil,
@@ -770,7 +775,10 @@ func (idp *IdentityProvider) Metadata() *EntityDescriptor {
 			EncryptionMethod{Algorithm: "http://www.w3.org/2001/04/xmlenc#aes256-cbc"},
 		)
 	}
-	encryptionMethods = append(encryptionMethods, EncryptionMethod{Algorithm: "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"})
+	encryptionMethods = append(encryptionMethods,
+		EncryptionMethod{Algorithm: algorithmRSAOAEPMGF1P},
+		EncryptionMethod{Algorithm: algorithmRSAOAEP11},
+	)
 
 	ed := &EntityDescriptor{
 		EntityID:      idp.entityID(),
@@ -2182,31 +2190,20 @@ func (req *IdpAuthnRequest) assertionEncrypter(methods []EncryptionMethod) (xmle
 	if req.IDP != nil {
 		configured = req.IDP.AssertionEncrypter
 	}
-	return assertionEncrypter(configured, methods, req.algorithmPolicy()), nil
+	return assertionEncrypter(configured, methods, req.algorithmPolicy())
 }
 
 // assertionEncrypter returns the Encrypter for an assertion: configured, if
-// it is set, and otherwise RSA-OAEP-MGF1P with a SHA-1 digest, which all
-// implementations support, and a block cipher chosen from methods, the
-// EncryptionMethods the service provider's metadata lists for its
-// encryption key: the first of AES-256-GCM, AES-128-GCM, AES-192-GCM,
-// AES-256-CBC, AES-128-CBC and AES-192-CBC that it lists. A service
-// provider that lists none of them gets AES-128-CBC, as before, since
-// many service providers that do not list their algorithms cannot decrypt
-// AES-GCM.
-//
-// Algorithms policy does not allow are replaced with ones it does.
-func assertionEncrypter(configured xmlenc.Encrypter, methods []EncryptionMethod, policy *AlgorithmPolicy) xmlenc.Encrypter {
+// it is set, and otherwise one chosen from methods, the EncryptionMethods
+// the service provider's metadata lists for its encryption key (see
+// defaultEncrypter). A service provider that lists no block cipher gets
+// AES-128-CBC, as before, since many service providers that do not list
+// their algorithms cannot decrypt AES-GCM.
+func assertionEncrypter(configured xmlenc.Encrypter, methods []EncryptionMethod, policy *AlgorithmPolicy) (xmlenc.Encrypter, error) {
 	if configured != nil {
-		return configured
+		return configured, nil
 	}
-	encrypter := xmlenc.OAEP()
-	encrypter.DigestMethod = &xmlenc.SHA1
-	encrypter.BlockCipher = xmlenc.AES128CBC
-	if blockCipher := policy.listedBlockCipher(methods); blockCipher != nil {
-		encrypter.BlockCipher = blockCipher
-	}
-	return policy.restrictEncrypter(encrypter)
+	return policy.defaultEncrypter(methods, xmlenc.AES128CBC)
 }
 
 // IdpAuthnRequestForm contans HTML form information to be submitted to the
