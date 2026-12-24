@@ -1391,7 +1391,7 @@ func (req *IdpAuthnRequest) Validate() error {
 		return err
 	}
 
-	return req.resolveServiceProvider()
+	return req.resolveServiceProvider(req.validateFields)
 }
 
 // validateFields checks the Destination, IssueInstant, Version and ID of
@@ -1444,8 +1444,8 @@ func (req *IdpAuthnRequest) validateFields() error {
 // provider that issued the request, checks its signature (see
 // verifySignature), and selects the assertion consumer service the
 // Response goes to. It sets ServiceProviderMetadata, SPSSODescriptor and
-// ACSEndpoint.
-func (req *IdpAuthnRequest) resolveServiceProvider() error {
+// ACSEndpoint. checkSigned is passed to verifySignature.
+func (req *IdpAuthnRequest) resolveServiceProvider(checkSigned func() error) error {
 	// find the service provider
 	if req.Request.Issuer == nil {
 		return classify(fmt.Errorf("authn request is missing an issuer"), ErrMissingElement)
@@ -1465,7 +1465,7 @@ func (req *IdpAuthnRequest) resolveServiceProvider() error {
 	}
 	req.ServiceProviderMetadata = serviceProvider
 
-	if err := req.verifySignature(); err != nil {
+	if err := req.verifySignature(checkSigned); err != nil {
 		return err
 	}
 
