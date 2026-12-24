@@ -621,11 +621,11 @@ func (idp *IdentityProvider) encryptLogoutNameID(logoutRequest *LogoutRequest, m
 // ML-KEM key (see encryptionRecipient). If metadata has no encryption
 // certificate, it returns nil, nil, nil.
 func (idp *IdentityProvider) encryptLogoutIdentifier(nameID *NameID, metadata *EntityDescriptor) (*etree.Element, *x509.Certificate, error) {
-	encrypter, cert, err := idp.AlgorithmPolicy.encryptionRecipient(spKeyDescriptors(metadata), func(methods []EncryptionMethod) (xmlenc.Encrypter, error) {
+	encrypter, cert, err := idp.AlgorithmPolicy.encryptionRecipient(spKeyDescriptors(metadata), func(methods []EncryptionMethod, recipient *x509.Certificate) (xmlenc.Encrypter, error) {
 		if idp.LogoutNameIDEncrypter == nil && idp.LogoutNameIDEncrypterFunc != nil {
 			return idp.LogoutNameIDEncrypterFunc(slices.Clone(methods))
 		}
-		return identifierEncrypter(idp.LogoutNameIDEncrypter, methods, idp.AlgorithmPolicy), nil
+		return identifierEncrypter(idp.LogoutNameIDEncrypter, methods, recipient, idp.AlgorithmPolicy), nil
 	})
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil

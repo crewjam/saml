@@ -119,33 +119,25 @@ func encryptIdentifier(identifier *etree.Element, cert *x509.Certificate, encryp
 	return encryptedID, nil
 }
 
-// identifierBlockCiphers are the block ciphers identifierEncrypter may
-// choose, in order of preference. AES-GCM comes first: CBC has no integrity
-// check, so a sender of modified ciphertexts can learn about the plaintext
-// from whether it decrypts to valid XML.
-var identifierBlockCiphers = []xmlenc.BlockCipher{
-	xmlenc.AES256GCM, xmlenc.AES128GCM, xmlenc.AES192GCM,
-	xmlenc.AES256CBC, xmlenc.AES128CBC, xmlenc.AES192CBC,
+// rankedBlockCiphers are the block ciphers that this package chooses from
+// and lists in metadata, from the strongest to the weakest. AES-GCM comes
+// first: CBC has no integrity check, so a sender of modified ciphertexts can
+// learn about the plaintext from whether it decrypts to valid XML.
+var rankedBlockCiphers = []xmlenc.BlockCipher{
+	xmlenc.AES256GCM, xmlenc.AES192GCM, xmlenc.AES128GCM,
+	xmlenc.AES256CBC, xmlenc.AES192CBC, xmlenc.AES128CBC,
 }
 
 // identifierEncrypter returns the Encrypter for an EncryptedID: configured,
-// if it is set, and otherwise RSA-OAEP-MGF1P (with a SHA-1 digest, which all
-// implementations support) and a block cipher chosen from methods, the
-// EncryptionMethods the recipient's metadata lists for its encryption key.
-// The block cipher is the first of identifierBlockCiphers that methods
-// lists, or AES-256-GCM if methods lists none of them. Algorithms policy
-// does not allow are replaced with ones it does.
-func identifierEncrypter(configured xmlenc.Encrypter, methods []EncryptionMethod, policy *AlgorithmPolicy) xmlenc.Encrypter {
+// if it is set, and otherwise the one that policy chooses from methods, the
+// EncryptionMethods the recipient's metadata lists for its encryption key,
+// that of recipient (see AlgorithmPolicy.chooseEncrypter). A recipient that
+// lists no block cipher gets AES-256-GCM.
+func identifierEncrypter(configured xmlenc.Encrypter, methods []EncryptionMethod, recipient *x509.Certificate, policy *AlgorithmPolicy) xmlenc.Encrypter {
 	if configured != nil {
 		return configured
 	}
-	encrypter := xmlenc.OAEP()
-	encrypter.DigestMethod = xmlenc.SHA1
-	encrypter.BlockCipher = xmlenc.AES256GCM
-	if blockCipher := policy.listedBlockCipher(methods); blockCipher != nil {
-		encrypter.BlockCipher = blockCipher
-	}
-	return policy.restrictEncrypter(encrypter)
+	return policy.chooseEncrypter(methods, recipient, xmlenc.AES256GCM)
 }
 
 // encryptionKey returns the certificate to encrypt to from the
