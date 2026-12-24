@@ -461,7 +461,7 @@ func (sp *ServiceProvider) MakeSimpleSignLogoutResponse(logoutRequestID, relaySt
 // Success (see MakeLogoutResponseWithStatus). The SimpleSign signature
 // covers the status.
 func (sp *ServiceProvider) MakeSimpleSignLogoutResponseWithStatus(logoutRequestID, relayState string, status Status) ([]byte, error) {
-	resp := sp.makeUnsignedLogoutResponse(sp.GetSLOBindingLocation(HTTPPostSimpleSignBinding), logoutRequestID)
+	resp := sp.makeUnsignedLogoutResponse(sp.sloResponseLocation(HTTPPostSimpleSignBinding), logoutRequestID)
 	resp.Status = status
 	return resp.SimpleSign(relayState, sp)
 }

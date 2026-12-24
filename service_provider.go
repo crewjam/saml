@@ -974,6 +974,24 @@ func (sp *ServiceProvider) GetSLOBindingLocation(binding string) string {
 	return ""
 }
 
+// sloResponseLocation returns the URL that LogoutResponses are sent to at the
+// endpoint GetSLOBindingLocation chooses: its ResponseLocation if set,
+// otherwise its Location (saml-metadata-2.0-os §2.2.2). It returns "" if
+// there is no such endpoint or IDPMetadata is nil.
+func (sp *ServiceProvider) sloResponseLocation(binding string) string {
+	if sp.IDPMetadata == nil {
+		return ""
+	}
+	for _, idpSSODescriptor := range sp.IDPMetadata.IDPSSODescriptors {
+		for _, singleLogoutService := range idpSSODescriptor.SingleLogoutServices {
+			if singleLogoutService.Binding == binding {
+				return logoutResponseLocation(singleLogoutService)
+			}
+		}
+	}
+	return ""
+}
+
 // getIDPSigningCerts returns the certificates which we can use to verify things
 // signed by the IDP in PEM format, or nil if no such certificate is found.
 func (sp *ServiceProvider) getIDPSigningCerts() ([]*x509.Certificate, error) {
@@ -3642,9 +3660,10 @@ func (r *LogoutRequest) PostWithNonce(relayState, nonce string) []byte {
 }
 
 // MakeLogoutResponse produces a new LogoutResponse object for idpURL and
-// logoutRequestID, with the status Success. If sp.SignatureMethod is set,
-// the response carries an enveloped XML signature, which is what the
-// HTTP-POST binding uses.
+// logoutRequestID, with the status Success. idpURL is the ResponseLocation of
+// the IDP's SingleLogoutService if it has one, otherwise its Location. If
+// sp.SignatureMethod is set, the response carries an enveloped XML signature,
+// which is what the HTTP-POST binding uses.
 func (sp *ServiceProvider) MakeLogoutResponse(idpURL, logoutRequestID string) (*LogoutResponse, error) {
 	return sp.MakeLogoutResponseWithStatus(idpURL, logoutRequestID, successStatus())
 }
@@ -3703,7 +3722,7 @@ func (sp *ServiceProvider) MakeRedirectLogoutResponse(logoutRequestID, relayStat
 // MakeLogoutResponseWithStatus). The query string signature, if any, covers
 // the status.
 func (sp *ServiceProvider) MakeRedirectLogoutResponseWithStatus(logoutRequestID, relayState string, status Status) (*url.URL, error) {
-	resp := sp.makeUnsignedLogoutResponse(sp.GetSLOBindingLocation(HTTPRedirectBinding), logoutRequestID)
+	resp := sp.makeUnsignedLogoutResponse(sp.sloResponseLocation(HTTPRedirectBinding), logoutRequestID)
 	resp.Status = status
 	return sp.RedirectLogoutResponseURL(resp, relayState)
 }
@@ -3773,7 +3792,7 @@ func (sp *ServiceProvider) MakePostLogoutResponse(logoutRequestID, relayState st
 // response carries status instead of Success (see
 // MakeLogoutResponseWithStatus).
 func (sp *ServiceProvider) MakePostLogoutResponseWithStatus(logoutRequestID, relayState string, status Status) ([]byte, error) {
-	resp, err := sp.MakeLogoutResponseWithStatus(sp.GetSLOBindingLocation(HTTPPostBinding), logoutRequestID, status)
+	resp, err := sp.MakeLogoutResponseWithStatus(sp.sloResponseLocation(HTTPPostBinding), logoutRequestID, status)
 	if err != nil {
 		return nil, err
 	}
