@@ -112,6 +112,9 @@ func (sp *ServiceProvider) parseSOAPLogoutRequest(soapRequestXML []byte) (*Logou
 	if err := unmarshalElement(signedEl, &req); err != nil {
 		return nil, err
 	}
+	if err := checkVersion("LogoutRequest", req.Version); err != nil {
+		return nil, err
+	}
 	if req.Destination != "" && req.Destination != sp.SloURL.String() {
 		return nil, classify(fmt.Errorf("`Destination` %q is not SloURL (%q)", req.Destination, sp.SloURL.String()), ErrDestinationMismatch)
 	}
@@ -344,6 +347,7 @@ func (sp *ServiceProvider) SendSOAPLogoutRequest(ctx context.Context, req *Logou
 // The SOAP Body must hold exactly one samlp:LogoutResponse, which must:
 //
 //   - carry an enveloped XML signature by the IdP;
+//   - have Version 2.0;
 //   - be InResponseTo req.ID, and recently issued;
 //   - have Issuer equal to the IdP entity ID;
 //   - have no Destination, or SloURL or the entity ID of this service
@@ -393,6 +397,9 @@ func (sp *ServiceProvider) parseSOAPLogoutResponse(soapResponseXML []byte, req *
 }
 
 func (sp *ServiceProvider) validateSOAPLogoutResponse(resp *LogoutResponse, req *LogoutRequest, now time.Time) error {
+	if err := checkVersion("LogoutResponse", resp.Version); err != nil {
+		return err
+	}
 	if resp.InResponseTo != req.ID {
 		return classify(fmt.Errorf("`InResponseTo` %q does not match the logout request ID %q", resp.InResponseTo, req.ID), ErrRequestIDMismatch)
 	}
