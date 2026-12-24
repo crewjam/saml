@@ -60,7 +60,9 @@ func (r *RequestedAuthnContext) ClassRefs() []string {
 // Element returns an etree.Element representing the object in XML form.
 func (r *RequestedAuthnContext) Element() *etree.Element {
 	el := etree.NewElement("samlp:RequestedAuthnContext")
-	el.CreateAttr("Comparison", r.Comparison)
+	if r.Comparison != "" {
+		el.CreateAttr("Comparison", r.Comparison)
+	}
 	refs := r.ClassRefs()
 	if len(refs) == 0 && len(r.AuthnContextDeclRefs) > 0 {
 		for _, ref := range r.AuthnContextDeclRefs {
