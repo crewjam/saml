@@ -86,7 +86,7 @@ func TestEncryptionPolicy(t *testing.T) {
 		{name: "only PKCS#1 v1.5", methods: []string{rsa15}, opts: []samlidp.Option{cbc, oaepSHA1}, refused: "PKCS#1 v1.5"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var methods []saml.EncryptionMethod
+			methods := make([]saml.EncryptionMethod, 0, len(tc.methods))
 			for _, m := range tc.methods {
 				methods = append(methods, saml.EncryptionMethod{Algorithm: m})
 			}
