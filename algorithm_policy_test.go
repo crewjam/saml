@@ -305,7 +305,7 @@ func TestAlgorithmPolicyDecrypting(t *testing.T) {
 func TestAlgorithmPolicyMetadata(t *testing.T) {
 	const mgf = "http://www.w3.org/2009/xmlenc11#mgf1"
 	sha1, sha256, sha384, sha512 := xmlenc.SHA1.Algorithm(), xmlenc.SHA256.Algorithm(), xmlenc.SHA384.Algorithm(), xmlenc.SHA512.Algorithm()
-	gcm := []EncryptionMethod{{Algorithm: xmlenc.AES256GCM.Algorithm()}, {Algorithm: xmlenc.AES128GCM.Algorithm()}, {Algorithm: xmlenc.AES192GCM.Algorithm()}}
+	gcm := []EncryptionMethod{{Algorithm: xmlenc.AES256GCM.Algorithm()}, {Algorithm: xmlenc.AES192GCM.Algorithm()}, {Algorithm: xmlenc.AES128GCM.Algorithm()}}
 	cnsa := []EncryptionMethod{
 		{Algorithm: xmlenc.AES256GCM.Algorithm()},
 		{Algorithm: algorithmRSAOAEP11, DigestAlgorithm: sha384, MGFAlgorithm: mgf + "sha384"},
@@ -316,8 +316,8 @@ func TestAlgorithmPolicyMetadata(t *testing.T) {
 		policy *AlgorithmPolicy
 		want   []EncryptionMethod
 	}{
-		{"no policy", nil, append(slices.Clone(gcm), EncryptionMethod{Algorithm: algorithmRSAOAEPMGF1P}, EncryptionMethod{Algorithm: algorithmRSAOAEP11})},
-		{"no limit", &AlgorithmPolicy{MinRSAKeySize: 2048}, append(slices.Clone(gcm), EncryptionMethod{Algorithm: algorithmRSAOAEPMGF1P}, EncryptionMethod{Algorithm: algorithmRSAOAEP11})},
+		{"no policy", nil, append(slices.Clone(gcm), EncryptionMethod{Algorithm: algorithmRSAOAEP11}, EncryptionMethod{Algorithm: algorithmRSAOAEPMGF1P})},
+		{"no limit", &AlgorithmPolicy{MinRSAKeySize: 2048}, append(slices.Clone(gcm), EncryptionMethod{Algorithm: algorithmRSAOAEP11}, EncryptionMethod{Algorithm: algorithmRSAOAEPMGF1P})},
 		{"key transports", &AlgorithmPolicy{KeyTransports: []string{algorithmRSAOAEP11}}, append(slices.Clone(gcm), EncryptionMethod{Algorithm: algorithmRSAOAEP11})},
 		{"CNSA 1.0", CNSA1AlgorithmPolicy(), cnsa},
 		{"digests with SHA-1", &AlgorithmPolicy{KeyTransportDigests: []string{sha1, sha256}}, append(slices.Clone(gcm),
@@ -372,6 +372,42 @@ func TestAlgorithmPolicyPeerEncryptsAsPublished(t *testing.T) {
 	}
 }
 
+// The metadata lists the algorithms in the order in which this package
+// chooses them, from the strongest to the weakest: a peer that takes the
+// first it supports (Metadata Profile for Algorithm Support §2.5) chooses as
+// this package would.
+func TestMetadataOrderIsOrderOfChoice(t *testing.T) {
+	isKeyTransport := func(m EncryptionMethod) bool {
+		return m.Algorithm == algorithmRSAOAEP11 || m.Algorithm == algorithmRSAOAEPMGF1P
+	}
+	for name, policy := range map[string]*AlgorithmPolicy{
+		"no policy": nil,
+		"CNSA 1.0":  CNSA1AlgorithmPolicy(),
+		"digests":   {KeyTransportDigests: []string{xmlenc.SHA1.Algorithm(), xmlenc.SHA256.Algorithm(), xmlenc.SHA512.Algorithm()}},
+		"ciphers":   {BlockCiphers: []string{xmlenc.AES128CBC.Algorithm(), xmlenc.AES192GCM.Algorithm(), xmlenc.AES128GCM.Algorithm()}},
+	} {
+		// Each algorithm listed is the one chosen from it and those after it.
+		methods := policy.encryptionMethods(true)
+		for i, m := range methods {
+			var rest []EncryptionMethod
+			for _, other := range methods[i:] {
+				if isKeyTransport(other) == isKeyTransport(m) {
+					rest = append(rest, other)
+				}
+			}
+			chosen := (*AlgorithmPolicy)(nil).chooseEncrypter(rest, xmlenc.AES128CBC)
+			if !isKeyTransport(m) {
+				assert.Check(t, is.Equal(chosen.BlockCipher.Algorithm(), m.Algorithm), name)
+				continue
+			}
+			assert.Check(t, is.Equal(chosen.Algorithm(), m.Algorithm), name)
+			if m.DigestAlgorithm != "" {
+				assert.Check(t, is.Equal(chosen.DigestMethod.Algorithm(), m.DigestAlgorithm), name)
+			}
+		}
+	}
+}
+
 // What is chosen to encrypt with is what the policy allows and the peer
 // lists, and of that what this package prefers.
 func TestChooseEncrypter(t *testing.T) {
@@ -394,6 +430,7 @@ func TestChooseEncrypter(t *testing.T) {
 		// got before there were policies.
 		{"nothing listed", nil, nil, mgf1p, sha1, cbc128},
 		{"an older service provider", nil, []EncryptionMethod{m(cbc128), m(cbc256), m(mgf1p)}, mgf1p, sha1, cbc256},
+		{"AES-192 before AES-128", nil, []EncryptionMethod{m(gcm128), m(xmlenc.AES192GCM.Algorithm())}, mgf1p, sha1, xmlenc.AES192GCM.Algorithm()},
 		{"only PKCS#1 v1.5 listed", nil, []EncryptionMethod{m(pkcs1)}, mgf1p, sha1, cbc128},
 		{"the best listed, not the first", nil, []EncryptionMethod{m(cbc128), m(gcm128), m(gcm256), m(mgf1p), m(oaep)}, oaep, sha256, gcm256},
 		{"the digest listed", nil, []EncryptionMethod{{Algorithm: oaep, DigestAlgorithm: sha512, MGFAlgorithm: mgf + "sha512"}}, oaep, sha512, cbc128},

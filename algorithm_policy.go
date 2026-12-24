@@ -52,8 +52,8 @@ const (
 //   - Of the candidates, the one that this package prefers is used, not the
 //     one that the peer lists first: see DefaultSignatureMethod for
 //     signatures. To encrypt, XML Encryption 1.1 RSA-OAEP with SHA-256,
-//     SHA-384 or SHA-512 comes before RSA-OAEP-MGF1P, and AES-GCM before
-//     AES-CBC.
+//     SHA-384 or SHA-512 comes before RSA-OAEP-MGF1P, AES-GCM before
+//     AES-CBC, and a longer AES key before a shorter one.
 //   - If there is no candidate, what the peer lists is set aside, and the
 //     algorithm is the default, or else the most preferred one, that the
 //     policy allows. The peer may refuse it.
@@ -71,7 +71,9 @@ const (
 // Metadata lists only the encryption algorithms that the policy allows, with
 // the digests of key transport if KeyTransportDigests limits them, and with
 // PublishAlgorithms the signature algorithms too, so that a peer that reads
-// it chooses algorithms that are accepted.
+// it chooses algorithms that are accepted. They are listed in the order in
+// which this package chooses them, so that a peer that takes the first it
+// supports chooses as this package would.
 type AlgorithmPolicy struct {
 	// MinRSAKeySize is the smallest RSA key, in bits, to verify or make a
 	// signature with, or to encrypt to or decrypt with. XML Signature 1.1
@@ -653,7 +655,7 @@ func (m EncryptionMethod) ListsKeyTransport(algorithm, digest string) bool {
 //
 // The key transport is the first of rankedKeyTransports that p allows and
 // methods lists (see EncryptionMethod.ListsKeyTransport), and the block
-// cipher is the first of identifierBlockCiphers that p allows and methods
+// cipher is the first of rankedBlockCiphers that p allows and methods
 // lists. When methods lists none that can be used, or none at all, they are
 // RSA-OAEP-MGF1P with a SHA-1 digest, which every implementation supports,
 // and fallbackCipher, or, if p does not allow those, the first that it does
@@ -667,7 +669,7 @@ func (p *AlgorithmPolicy) chooseEncrypter(methods []EncryptionMethod, fallbackCi
 				return m.ListsKeyTransport(e.Algorithm(), e.DigestMethod.Algorithm())
 			})
 		})
-	encrypter.BlockCipher = best(identifierBlockCiphers, fallbackCipher,
+	encrypter.BlockCipher = best(rankedBlockCiphers, fallbackCipher,
 		func(c xmlenc.BlockCipher) bool { return p.CheckBlockCipher(c.Algorithm()) == nil },
 		func(c xmlenc.BlockCipher) bool {
 			return slices.ContainsFunc(methods, func(m EncryptionMethod) bool { return m.Algorithm == c.Algorithm() })
@@ -686,24 +688,26 @@ var mgfAlgorithms = func() map[string]string {
 }()
 
 // encryptionMethods returns the EncryptionMethods to publish in metadata
-// for an RSA encryption key: those of blockCiphers, the identifiers of the
-// block ciphers that are accepted, in order of preference, that p allows,
-// and then the key transport algorithms that p allows.
+// for an RSA encryption key: the block ciphers and then the key transport
+// algorithms that p allows, each from the strongest to the weakest, which is
+// the order in which this package chooses them (see rankedBlockCiphers and
+// rankedKeyTransports), as the Metadata Profile for Algorithm Support §2.3
+// requires. The AES-CBC ciphers are listed only if cbc is set.
 //
 // If p does not limit the digests of key transport, the key transport
 // algorithms are listed without one. If it does, they are listed once for
-// each digest that it allows, most preferred first (see
-// rankedKeyTransports), so that a peer that reads the metadata does not
-// choose a digest that would be refused.
-func (p *AlgorithmPolicy) encryptionMethods(blockCiphers ...string) []EncryptionMethod {
+// each digest that it allows, so that a peer that reads the metadata does
+// not choose a digest that would be refused.
+func (p *AlgorithmPolicy) encryptionMethods(cbc bool) []EncryptionMethod {
 	var methods []EncryptionMethod
-	for _, blockCipher := range blockCiphers {
-		if p.CheckBlockCipher(blockCipher) == nil {
-			methods = append(methods, EncryptionMethod{Algorithm: blockCipher})
+	for _, blockCipher := range rankedBlockCiphers {
+		algorithm := blockCipher.Algorithm()
+		if (cbc || !cbcAlgorithms[algorithm]) && p.CheckBlockCipher(algorithm) == nil {
+			methods = append(methods, EncryptionMethod{Algorithm: algorithm})
 		}
 	}
 	if p == nil || p.KeyTransportDigests == nil {
-		for _, algorithm := range []string{algorithmRSAOAEPMGF1P, algorithmRSAOAEP11} {
+		for _, algorithm := range []string{algorithmRSAOAEP11, algorithmRSAOAEPMGF1P} {
 			if p == nil || checkListed("", p.KeyTransports, algorithm) == nil {
 				methods = append(methods, EncryptionMethod{Algorithm: algorithm})
 			}

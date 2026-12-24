@@ -608,7 +608,7 @@ type ServiceProvider struct {
 	// (http://www.w3.org/2009/xmlenc11#rsa-oaep) using SHA-256, SHA-384 or
 	// SHA-512, whichever comes first among those it lists, or with
 	// RSA-OAEP-MGF1P and a SHA-1 digest if it does not list that algorithm.
-	// The block cipher is AES-GCM (256, 128 then 192 bit keys) before
+	// The block cipher is AES-GCM (256, 192 then 128 bit keys) before
 	// AES-CBC. If the metadata lists none of them, AES-256-GCM is used; set
 	// LogoutNameIDEncrypter for an IDP that cannot decrypt AES-GCM and does
 	// not say so in its metadata.
@@ -792,17 +792,10 @@ func (sp *ServiceProvider) Metadata() *EntityDescriptor {
 					},
 				},
 			},
-			// In order of preference. AES-GCM comes first: CBC has no
-			// integrity check, so a sender of modified ciphertexts can learn
-			// about the plaintext from whether it decrypts to valid XML. CBC
-			// stays listed for IdPs that cannot use GCM, except when
-			// RejectCBCEncryption would refuse it anyway.
-			EncryptionMethods: sp.AlgorithmPolicy.encryptionMethods(slices.DeleteFunc([]string{
-				xmlenc.AES256GCM.Algorithm(), xmlenc.AES128GCM.Algorithm(), xmlenc.AES192GCM.Algorithm(),
-				xmlenc.AES128CBC.Algorithm(), xmlenc.AES192CBC.Algorithm(), xmlenc.AES256CBC.Algorithm(),
-			}, func(algorithm string) bool {
-				return sp.RejectCBCEncryption && cbcAlgorithms[algorithm]
-			})...),
+			// From the strongest to the weakest. CBC stays listed for IdPs
+			// that cannot use GCM, except when RejectCBCEncryption would
+			// refuse it anyway.
+			EncryptionMethods: sp.AlgorithmPolicy.encryptionMethods(!sp.RejectCBCEncryption),
 		})
 	}
 

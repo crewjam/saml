@@ -67,10 +67,10 @@ const (
 	algorithmRSA15        = "http://www.w3.org/2001/04/xmlenc#rsa-1_5"
 )
 
-// The block ciphers the IdP chooses from, in order of preference.
+// The block ciphers the IdP chooses from, from the strongest to the weakest.
 var (
-	gcmBlockCiphers = []xmlenc.BlockCipher{xmlenc.AES256GCM, xmlenc.AES128GCM, xmlenc.AES192GCM}
-	cbcBlockCiphers = []xmlenc.BlockCipher{xmlenc.AES256CBC, xmlenc.AES128CBC, xmlenc.AES192CBC}
+	gcmBlockCiphers = []xmlenc.BlockCipher{xmlenc.AES256GCM, xmlenc.AES192GCM, xmlenc.AES128GCM}
+	cbcBlockCiphers = []xmlenc.BlockCipher{xmlenc.AES256CBC, xmlenc.AES192CBC, xmlenc.AES128CBC}
 )
 
 // encryptionPolicy chooses and checks the algorithms the IdP encrypts

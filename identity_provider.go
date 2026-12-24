@@ -333,8 +333,8 @@ type IdentityProvider struct {
 	// (http://www.w3.org/2009/xmlenc11#rsa-oaep) using SHA-256, SHA-384 or
 	// SHA-512, whichever comes first among those it lists. If it does not
 	// list that algorithm, RSA-OAEP-MGF1P with a SHA-1 digest is used, which
-	// every implementation supports. The block cipher is AES-GCM (256, 128
-	// then 192 bit keys) before AES-CBC. If it lists none of them,
+	// every implementation supports. The block cipher is AES-GCM (256, 192
+	// then 128 bit keys) before AES-CBC. If it lists none of them,
 	// AES-128-CBC is used, for compatibility with existing service
 	// providers. CBC has no integrity protection; set AssertionEncrypter (or
 	// AssertionEncrypterFunc) to use AES-GCM with service providers that
@@ -761,14 +761,6 @@ func (idp *IdentityProvider) Metadata() *EntityDescriptor {
 		nameIDFormats = []NameIDFormat{TransientNameIDFormat}
 	}
 
-	// In order of preference: AES-GCM first, as for the SP metadata. The
-	// IdP decrypts all of them (see DecryptionKeys), AES-CBC only with
-	// AcceptCBCEncryptedID.
-	blockCiphers := []string{xmlenc.AES256GCM.Algorithm(), xmlenc.AES128GCM.Algorithm(), xmlenc.AES192GCM.Algorithm()}
-	if idp.AcceptCBCEncryptedID {
-		blockCiphers = append(blockCiphers, xmlenc.AES128CBC.Algorithm(), xmlenc.AES192CBC.Algorithm(), xmlenc.AES256CBC.Algorithm())
-	}
-
 	ed := &EntityDescriptor{
 		EntityID:      idp.entityID(),
 		ValidUntil:    idp.now().Add(validDuration),
@@ -798,7 +790,9 @@ func (idp *IdentityProvider) Metadata() *EntityDescriptor {
 										},
 									},
 								},
-								EncryptionMethods: idp.AlgorithmPolicy.encryptionMethods(blockCiphers...),
+								// The IdP decrypts all of them (see DecryptionKeys), AES-CBC
+								// only with AcceptCBCEncryptedID.
+								EncryptionMethods: idp.AlgorithmPolicy.encryptionMethods(idp.AcceptCBCEncryptedID),
 							},
 						},
 					},

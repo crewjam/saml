@@ -364,7 +364,7 @@
 //
 // When an algorithm is not configured, it is chosen for each peer from those that the policy allows and that the peer's metadata lists ([Metadata Profile for Algorithm Support]): its alg:SigningMethod and alg:DigestMethod extensions for signatures, and the EncryptionMethods of its encryption key, with the ds:DigestMethod and xenc11:MGF of RSA-OAEP if it names them. Of those, the one this package prefers is used, rather than the one the peer lists first as §2.5 of the profile suggests: many peers list AES-CBC before AES-GCM. A peer that lists nothing of a kind, or nothing that the policy allows, gets the default if the policy allows it, and otherwise the most preferred algorithm that the policy allows. Nothing is signed or encrypted with an algorithm that the policy does not allow.
 //
-// Your own metadata lists only the encryption algorithms that the policy allows, and names the digests of RSA-OAEP when the policy limits them, so that a peer that reads them encrypts with what you accept.
+// Your own metadata lists only the encryption algorithms that the policy allows, and names the digests of RSA-OAEP when the policy limits them, so that a peer that reads them encrypts with what you accept. It lists them in the order in which this package chooses them: AES-GCM before AES-CBC, longer keys first, and XML Encryption 1.1 RSA-OAEP before RSA-OAEP-MGF1P.
 //
 // # Experimental: ML-DSA signatures
 //

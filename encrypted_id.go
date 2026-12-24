@@ -119,13 +119,13 @@ func encryptIdentifier(identifier *etree.Element, cert *x509.Certificate, encryp
 	return encryptedID, nil
 }
 
-// identifierBlockCiphers are the block ciphers identifierEncrypter may
-// choose, in order of preference. AES-GCM comes first: CBC has no integrity
-// check, so a sender of modified ciphertexts can learn about the plaintext
-// from whether it decrypts to valid XML.
-var identifierBlockCiphers = []xmlenc.BlockCipher{
-	xmlenc.AES256GCM, xmlenc.AES128GCM, xmlenc.AES192GCM,
-	xmlenc.AES256CBC, xmlenc.AES128CBC, xmlenc.AES192CBC,
+// rankedBlockCiphers are the block ciphers that this package chooses from
+// and lists in metadata, from the strongest to the weakest. AES-GCM comes
+// first: CBC has no integrity check, so a sender of modified ciphertexts can
+// learn about the plaintext from whether it decrypts to valid XML.
+var rankedBlockCiphers = []xmlenc.BlockCipher{
+	xmlenc.AES256GCM, xmlenc.AES192GCM, xmlenc.AES128GCM,
+	xmlenc.AES256CBC, xmlenc.AES192CBC, xmlenc.AES128CBC,
 }
 
 // identifierEncrypter returns the Encrypter for an EncryptedID: configured,
