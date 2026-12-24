@@ -475,12 +475,31 @@ func (m *Middleware) serveSLORequest(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// sloResponseLocation returns where the IDP of metadata receives
+// LogoutResponses with binding: the ResponseLocation of its first
+// SingleLogoutService with the binding, or its Location if it has none
+// (saml-metadata-2.0-os §2.2.2).
+func sloResponseLocation(metadata *saml.EntityDescriptor, binding string) string {
+	for _, descriptor := range metadata.IDPSSODescriptors {
+		for _, endpoint := range descriptor.SingleLogoutServices {
+			if endpoint.Binding != binding {
+				continue
+			}
+			if endpoint.ResponseLocation != "" {
+				return endpoint.ResponseLocation
+			}
+			return endpoint.Location
+		}
+	}
+	return ""
+}
+
 // postLogoutResponse sends the IDP a LogoutResponse to the LogoutRequest
 // logoutRequestID, with status, in an auto-submitting form, with the
 // HTTP-POST or the HTTP-POST-SimpleSign binding.
 func (m *Middleware) postLogoutResponse(w http.ResponseWriter, r *http.Request, binding, logoutRequestID, relayState string, status saml.Status) {
 	resp, err := m.ServiceProvider.MakeLogoutResponseWithStatus(
-		m.ServiceProvider.GetSLOBindingLocation(binding), logoutRequestID, status)
+		sloResponseLocation(m.ServiceProvider.IDPMetadata, binding), logoutRequestID, status)
 	if err != nil {
 		m.OnError(w, r, err)
 		return
