@@ -1,12 +1,15 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"testing"
 
+	"github.com/crewjam/saml"
 	"github.com/crewjam/saml/x/samlsp"
+	"github.com/crewjam/saml/x/samlsp/slo"
 )
 
 // newLogoutWorld starts the example IdP and three service providers, and
@@ -105,4 +108,27 @@ func TestLogoutGoesOnOnlyInTheBrowser(t *testing.T) {
 			}
 		}
 	})
+}
+
+// An SP that answers PartialLogout has logged the user out, but not of
+// every session. The IdP still visits the SPs after it, and tells the SP
+// that started the logout that it was partial.
+func TestPartialLogoutGoesOn(t *testing.T) {
+	for _, partial := range []int{1, 2} { // one with an SP after it, and the last one
+		sps, b := newLogoutWorld(t)
+		sps[partial].logoutStatus = saml.StatusPartialLogout
+
+		p := b.get(sps[0].server.URL + "/logout")
+		if p.url.Host != mustHost(t, sps[0].server.URL) {
+			t.Errorf("SP %d partial: the logout ended at %s: %s", partial+1, p.url, p.body)
+		}
+		if err := sps[0].logoutErr; !errors.Is(err, slo.ErrPartialLogout) {
+			t.Errorf("SP %d partial: the IdP answered with %v, want ErrPartialLogout", partial+1, err)
+		}
+		for i, sp := range sps {
+			if sp.loggedIn() != nil {
+				t.Errorf("SP %d partial: alice is still logged in to SP %d", partial+1, i+1)
+			}
+		}
+	}
 }

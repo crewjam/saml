@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/crewjam/saml"
 	"github.com/crewjam/saml/x/samlsp"
 	"github.com/crewjam/saml/x/samlsp/slo"
 )
@@ -29,6 +30,9 @@ type testSP struct {
 	mu      sync.Mutex
 	pending map[string]string // request ID by RelayState
 	user    *samlsp.Assertion
+
+	logoutStatus string // second-level status of its LogoutResponses, if any
+	logoutErr    error  // what ParseResponse said of the IdP's LogoutResponse
 }
 
 func newTestSP(t *testing.T, idpMetadata samlsp.MetadataFunc) *testSP {
@@ -106,8 +110,12 @@ func newTestSP(t *testing.T, idpMetadata samlsp.MetadataFunc) *testSP {
 			}
 			sp.mu.Lock()
 			sp.user = nil
+			status := saml.Status{StatusCode: saml.StatusCode{Value: saml.StatusSuccess}}
+			if sp.logoutStatus != "" {
+				status.StatusCode.StatusCode = &saml.StatusCode{Value: sp.logoutStatus}
+			}
 			sp.mu.Unlock()
-			msg, err := sp.logout.Response(r.Context(), req)
+			msg, err := sp.logout.Response(r.Context(), req, slo.WithStatus(status))
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -117,7 +125,11 @@ func newTestSP(t *testing.T, idpMetadata samlsp.MetadataFunc) *testSP {
 			sp.mu.Lock()
 			id := sp.pending[r.FormValue("RelayState")]
 			sp.mu.Unlock()
-			if _, err := sp.logout.ParseResponse(r.Context(), r, id); err != nil {
+			_, err := sp.logout.ParseResponse(r.Context(), r, id)
+			sp.mu.Lock()
+			sp.logoutErr = err
+			sp.mu.Unlock()
+			if err != nil {
 				http.Error(w, "logout failed", http.StatusForbidden)
 				return
 			}
