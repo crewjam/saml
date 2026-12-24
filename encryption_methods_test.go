@@ -119,6 +119,23 @@ func TestAlgorithmPolicyPublishesKeyTransportDigests(t *testing.T) {
 	assert.Check(t, is.Len(list(&AlgorithmPolicy{KeyTransportDigests: []string{}}), 0))
 }
 
+// A service provider chooses from the IdP's metadata in the same way.
+func TestIDPEncryptionRecipientKeyTransport(t *testing.T) {
+	_, cert := rsaTestKey(t)
+	sp := &ServiceProvider{IDPMetadata: &EntityDescriptor{IDPSSODescriptors: []IDPSSODescriptor{{}}}}
+	sp.IDPMetadata.IDPSSODescriptors[0].KeyDescriptors = []KeyDescriptor{{
+		Use:               "encryption",
+		KeyInfo:           KeyInfo{X509Data: X509Data{X509Certificates: []X509Certificate{{Data: base64.StdEncoding.EncodeToString(cert.Raw)}}}},
+		EncryptionMethods: []EncryptionMethod{{Algorithm: algorithmRSAOAEP11, DigestMethod: xmlenc.SHA384.Algorithm()}},
+	}}
+	chosen, _, err := sp.idpEncryptionRecipient()
+	assert.NilError(t, err)
+	enc, ok := chosen.(xmlenc.RSA)
+	assert.Assert(t, ok)
+	assert.Check(t, is.Equal(enc.Algorithm(), algorithmRSAOAEP11))
+	assert.Check(t, is.Equal(enc.DigestMethod.Algorithm(), xmlenc.SHA384.Algorithm()))
+}
+
 // largeKey returns an RSA key that CNSA1AlgorithmPolicy allows, and its
 // certificate.
 func largeKey(t *testing.T) (*rsa.PrivateKey, *x509.Certificate) {

@@ -44,8 +44,8 @@
 //		}))
 //
 // Assertions are encrypted for SPs whose metadata publishes an encryption
-// certificate, only with AES-GCM and with RSA-OAEP key transport using
-// SHA-256: the IdP refuses to encrypt to an SP whose metadata lists only
+// certificate, only with AES-GCM and with RSA-OAEP key transport using the
+// digest that the metadata states, or else SHA-256: the IdP refuses to encrypt to an SP whose metadata lists only
 // AES-CBC, or only SHA-1 key transport, unless New is passed
 // EnableInsecureAESCBC or EnableInsecureRSAOAEPSHA1.
 //

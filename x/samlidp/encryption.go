@@ -36,10 +36,10 @@ import (
 var EnableInsecureAESCBC Option = optionFunc(func(c *Config, _ *configOptions) { c.allowCBC = true })
 
 // EnableInsecureRSAOAEPSHA1 lets the IdP encrypt to an SP with RSA-OAEP
-// key transport that uses SHA-1, when the SP's metadata lists
-// http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p, whose mask generation
-// function is always MGF1 with SHA-1, and not
-// http://www.w3.org/2009/xmlenc11#rsa-oaep. Pass it to New.
+// key transport that uses SHA-1, when the SP's metadata lists that and none
+// that can be used without SHA-1: http://www.w3.org/2009/xmlenc11#rsa-oaep
+// stated to use SHA-1, or http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p,
+// whose mask generation function is always MGF1 with SHA-1. Pass it to New.
 //
 // By default the IdP encrypts the key of each encrypted assertion or NameID
 // with XML Encryption 1.1 RSA-OAEP using one hash for both the digest and
@@ -129,32 +129,43 @@ func (p encryptionPolicy) choose(methods []saml.EncryptionMethod, algorithms *sa
 }
 
 // chooseKeyTransport returns the first XML Encryption 1.1 RSA-OAEP that
-// methods lists and that can be used, or else the first RSA-OAEP-MGF1P.
+// methods lists and that can be used without SHA-1. If there is none, and p
+// allows SHA-1, it returns the first that needs it, or else the first
+// RSA-OAEP-MGF1P.
 func (p encryptionPolicy) chooseKeyTransport(methods []saml.EncryptionMethod, algorithms *saml.AlgorithmPolicy) (xmlenc.RSA, error) {
 	listed := listedAlgorithms(methods)
-	if !listed[algorithmRSAOAEP11] && !listed[algorithmRSAOAEPMGF1P] && !listed[algorithmRSA15] {
+	if !listed[algorithmRSAOAEP11] && !listed[algorithmRSAOAEPMGF1P] {
+		if listed[algorithmRSA15] {
+			return xmlenc.RSA{}, errors.New("samlidp: the service provider's metadata lists only RSA PKCS#1 v1.5 key transport, which is insecure and never used")
+		}
 		p.allowSHA1 = false // The SP has to ask for it.
 		methods = []saml.EncryptionMethod{{Algorithm: algorithmRSAOAEP11}}
 	}
-	allowed := func(algorithm, digest string) bool {
-		return (p.allowSHA1 || algorithm != algorithmRSAOAEPMGF1P && digest != xmlenc.SHA1.Algorithm()) &&
-			algorithms.CheckKeyTransport(algorithm, digest) == nil
-	}
-	for _, algorithm := range []string{algorithmRSAOAEP11, algorithmRSAOAEPMGF1P} {
-		for _, m := range methods {
-			if m.Algorithm != algorithm {
-				continue
-			}
-			if enc, ok := rsaoaep.Encrypter(m.Algorithm, m.DigestMethod, m.MGF, allowed); ok {
-				return enc, nil
+	choose := func(allowSHA1 bool) (xmlenc.RSA, bool) {
+		allowed := func(algorithm, digest string) bool {
+			usesSHA1 := algorithm == algorithmRSAOAEPMGF1P || digest == xmlenc.SHA1.Algorithm()
+			return (allowSHA1 || !usesSHA1) && algorithms.CheckKeyTransport(algorithm, digest) == nil
+		}
+		for _, algorithm := range []string{algorithmRSAOAEP11, algorithmRSAOAEPMGF1P} {
+			for _, m := range methods {
+				if m.Algorithm != algorithm {
+					continue
+				}
+				if enc, ok := rsaoaep.Encrypter(m.Algorithm, m.DigestMethod, m.MGF, allowed); ok {
+					return enc, true
+				}
 			}
 		}
+		return xmlenc.RSA{}, false
 	}
-	switch {
-	case !listed[algorithmRSAOAEP11] && listed[algorithmRSAOAEPMGF1P] && !p.allowSHA1:
-		return xmlenc.RSA{}, errors.New("samlidp: the service provider's metadata lists RSA-OAEP key transport only with SHA-1 (" + algorithmRSAOAEPMGF1P + "), not " + algorithmRSAOAEP11 + "; see EnableInsecureRSAOAEPSHA1")
-	case !listed[algorithmRSAOAEP11] && !listed[algorithmRSAOAEPMGF1P] && listed[algorithmRSA15]:
-		return xmlenc.RSA{}, errors.New("samlidp: the service provider's metadata lists only RSA PKCS#1 v1.5 key transport, which is insecure and never used")
+	if enc, ok := choose(false); ok {
+		return enc, nil
+	}
+	if enc, ok := choose(true); ok {
+		if p.allowSHA1 {
+			return enc, nil
+		}
+		return xmlenc.RSA{}, fmt.Errorf("samlidp: the only RSA-OAEP key transport that can be used with the service provider, according to its metadata and the algorithm policy, needs SHA-1; see EnableInsecureRSAOAEPSHA1: %w", saml.ErrUnsupported)
 	}
 	return xmlenc.RSA{}, fmt.Errorf("samlidp: no RSA-OAEP key transport, with its digest and mask generation function, is both supported by the service provider, according to its metadata, and allowed here: %w", saml.ErrUnsupported)
 }

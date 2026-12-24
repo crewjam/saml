@@ -132,6 +132,7 @@ func TestEncryptionPolicyParameters(t *testing.T) {
 		{"only a digest", []saml.EncryptionMethod{oaep(sha512, "")}, nil, rsaOAEP11, sha512, gcm256},
 		{"the first listed", []saml.EncryptionMethod{oaep(sha512, mgf+"512"), oaep(sha256, mgf+"256")}, nil, rsaOAEP11, sha512, gcm256},
 		{"SHA-1 is skipped", []saml.EncryptionMethod{oaep(sha1, mgf+"1"), oaep(sha256, mgf+"256")}, nil, rsaOAEP11, sha256, gcm256},
+		{"SHA-1 is not preferred when enabled", []saml.EncryptionMethod{oaep(sha1, mgf+"1"), mgf1p, oaep(sha256, mgf+"256")}, []samlidp.Option{samlidp.EnableInsecureRSAOAEPSHA1}, rsaOAEP11, sha256, gcm256},
 		{"only SHA-1", []saml.EncryptionMethod{oaep(sha1, mgf+"1")}, nil, "", "", ""},
 		{"only SHA-1, enabled", []saml.EncryptionMethod{oaep(sha1, mgf+"1")}, []samlidp.Option{samlidp.EnableInsecureRSAOAEPSHA1}, rsaOAEP11, sha1, gcm256},
 		{"different digests", []saml.EncryptionMethod{oaep(sha256, mgf+"1")}, nil, "", "", ""},
@@ -154,6 +155,10 @@ func TestEncryptionPolicyParameters(t *testing.T) {
 			if tc.keyTransport == "" {
 				if !errors.Is(err, saml.ErrUnsupported) {
 					t.Fatalf("got %v, want ErrUnsupported", err)
+				}
+				needsSHA1 := tc.name == "only SHA-1" || tc.name == "mgf1p is not a fallback"
+				if got := strings.Contains(err.Error(), "EnableInsecureRSAOAEPSHA1"); got != needsSHA1 && tc.opts == nil {
+					t.Errorf("the error names the option = %v, want %v: %v", got, needsSHA1, err)
 				}
 				return
 			}

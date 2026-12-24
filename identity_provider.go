@@ -328,8 +328,9 @@ type IdentityProvider struct {
 	// When nil, the algorithms are chosen from those that the service
 	// provider's metadata lists in the EncryptionMethods of its encryption
 	// key, and that AlgorithmPolicy allows. The key transport is
-	// RSA-OAEP-MGF1P if it is listed, or else the first XML Encryption 1.1
-	// RSA-OAEP listed, with the digest stated there or SHA-256. The block
+	// RSA-OAEP-MGF1P if it is listed, with the digest stated there or SHA-1,
+	// or else the first XML Encryption 1.1 RSA-OAEP listed, with the digest
+	// stated there or SHA-256. The block
 	// cipher is the strongest listed: AES-GCM (256, 128 then 192 bit keys)
 	// before AES-CBC. If none is listed that can be used, RSA-OAEP-MGF1P
 	// with a SHA-1 digest and AES-128-CBC are used, for compatibility with
