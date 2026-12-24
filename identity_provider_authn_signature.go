@@ -19,10 +19,10 @@ var errAuthnRequestNotSigned = errors.New("authn request is not signed")
 //
 // When the request has an enveloped XML signature, Request is read again
 // from what the signature covers, its Issuer must still be the service
-// provider whose keys verified it, and its fields are checked again.
+// provider whose keys verified it, and checkSigned checks its fields again.
 //
 // RequestSigned is set once a signature is verified.
-func (req *IdpAuthnRequest) verifySignature() error {
+func (req *IdpAuthnRequest) verifySignature(checkSigned func() error) error {
 	switch {
 	case req.simpleSign != nil:
 		if err := req.verifySimpleSignSignature(); err != nil {
@@ -43,7 +43,7 @@ func (req *IdpAuthnRequest) verifySignature() error {
 			return classify(fmt.Errorf("cannot verify signature of authn request: %w", err), ErrInvalidSignature)
 		}
 		// Check what the signature covers, not what came with it.
-		if err := req.validateFields(); err != nil {
+		if err := checkSigned(); err != nil {
 			return err
 		}
 		req.RequestSigned = true

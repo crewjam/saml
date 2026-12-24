@@ -211,9 +211,9 @@ func (req *IdpAuthnRequest) unsupportedBindingStatusError() *StatusError {
 //
 // Only an expired request or one with another SAML version is answered, and
 // only when the rest of the request checks out: it has an ID to answer, a
-// known service provider as its Issuer, a valid SimpleSign signature if it
-// came with that binding, and names an assertion consumer service in the
-// service provider's metadata that a Response can be posted to.
+// known service provider as its Issuer, a valid signature if it is signed or
+// must be, and names an assertion consumer service in the service provider's
+// metadata that a Response can be posted to.
 func (req *IdpAuthnRequest) validationStatusError(err error) *StatusError {
 	var statusErr *StatusError
 	switch {
@@ -232,16 +232,28 @@ func (req *IdpAuthnRequest) validationStatusError(err error) *StatusError {
 		return nil
 	}
 
-	if req.Request.ID == "" {
+	if err := req.resolveServiceProvider(req.validateAnswerableFields); err != nil {
 		return nil
 	}
-	if err := req.resolveServiceProvider(); err != nil {
+	// Check the ID the Response answers, which an enveloped signature covers.
+	if req.Request.ID == "" {
 		return nil
 	}
 	if binding := req.ACSEndpoint.Binding; binding != HTTPPostBinding && binding != HTTPPostSimpleSignBinding {
 		return nil
 	}
 	return statusErr
+}
+
+// validateAnswerableFields is validateFields for a request that is answered
+// with an error Response: it does not refuse the request for having expired
+// or for its version, which is what the Response reports.
+func (req *IdpAuthnRequest) validateAnswerableFields() error {
+	err := req.validateFields()
+	if errors.Is(err, ErrExpired) || errors.Is(err, errVersionMismatch) {
+		return nil
+	}
+	return err
 }
 
 // versionMismatchSecondLevel returns RequestVersionTooHigh or
