@@ -13,14 +13,15 @@ import (
 	"github.com/beevik/etree"
 	dsig "github.com/russellhaering/goxmldsig"
 
+	"github.com/crewjam/saml/internal/rsaoaep"
 	"github.com/crewjam/saml/internal/signerutil"
 	"github.com/crewjam/saml/internal/xmldsig"
 	"github.com/crewjam/saml/xmlenc"
 )
 
 const (
-	algorithmRSAOAEPMGF1P = "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"
-	algorithmRSAOAEP11    = "http://www.w3.org/2009/xmlenc11#rsa-oaep"
+	algorithmRSAOAEPMGF1P = rsaoaep.MGF1P
+	algorithmRSAOAEP11    = rsaoaep.OAEP11
 	algorithmRSA15        = "http://www.w3.org/2001/04/xmlenc#rsa-1_5"
 )
 
@@ -408,15 +409,6 @@ func (p *AlgorithmPolicy) checkKeyTransport(algorithm, digest, mgfDigest string)
 	return checkListed("key transport mask generation digest", p.KeyTransportDigests, mgfDigest)
 }
 
-// mgfDigests maps the identifiers of mask generation functions to those of
-// the digest algorithms they use.
-var mgfDigests = map[string]string{
-	"http://www.w3.org/2009/xmlenc11#mgf1sha1":   xmlenc.SHA1.Algorithm(),
-	"http://www.w3.org/2009/xmlenc11#mgf1sha256": xmlenc.SHA256.Algorithm(),
-	"http://www.w3.org/2009/xmlenc11#mgf1sha384": xmlenc.SHA384.Algorithm(),
-	"http://www.w3.org/2009/xmlenc11#mgf1sha512": xmlenc.SHA512.Algorithm(),
-}
-
 // checkEncrypted returns an error if the xenc:EncryptedData el, or an
 // xenc:EncryptedData or xenc:EncryptedKey anywhere in el, uses an algorithm
 // p does not allow. It reads only the algorithm identifiers: nothing is
@@ -453,7 +445,7 @@ func (p *AlgorithmPolicy) checkEncrypted(el *etree.Element) error {
 		if mgfEl := keyEl.FindElement("./EncryptionMethod/MGF"); mgfEl != nil {
 			mgf := mgfEl.SelectAttrValue("Algorithm", "")
 			var ok bool
-			if mgfDigest, ok = mgfDigests[mgf]; !ok {
+			if mgfDigest, ok = rsaoaep.MGFDigests[mgf]; !ok {
 				mgfDigest = mgf
 			}
 		}
@@ -521,6 +513,46 @@ func (p *AlgorithmPolicy) restrictEncrypter(encrypter xmlenc.RSA) xmlenc.RSA {
 	return encrypter
 }
 
+// defaultEncrypter returns the Encrypter to use when none is configured, for
+// a recipient whose metadata lists methods for its encryption key.
+//
+// The key transport is one that methods lists and p allows: RSA-OAEP-MGF1P
+// if there is a choice, for compatibility with recipients that got it
+// whatever they listed, and then the first listed. It is RSA-OAEP-MGF1P with
+// a SHA-1 digest, which all implementations support, if there is none. The
+// block cipher is that of listedBlockCipher, or blockCipher if there is
+// none. Algorithms p does not allow are replaced with ones it does (see
+// restrictEncrypter), even if methods does not list them.
+func (p *AlgorithmPolicy) defaultEncrypter(methods []EncryptionMethod, blockCipher xmlenc.BlockCipher) xmlenc.RSA {
+	encrypter, ok := p.listedKeyTransport(methods)
+	if !ok {
+		encrypter = xmlenc.OAEP()
+		encrypter.DigestMethod = xmlenc.SHA1
+	}
+	encrypter.BlockCipher = blockCipher
+	if listed := p.listedBlockCipher(methods); listed != nil {
+		encrypter.BlockCipher = listed
+	}
+	return p.restrictEncrypter(encrypter)
+}
+
+// listedKeyTransport returns the key transport for defaultEncrypter, and
+// reports whether methods lists one that p allows.
+func (p *AlgorithmPolicy) listedKeyTransport(methods []EncryptionMethod) (xmlenc.RSA, bool) {
+	allowed := func(algorithm, digest string) bool { return p.CheckKeyTransport(algorithm, digest) == nil }
+	for _, algorithm := range []string{algorithmRSAOAEPMGF1P, algorithmRSAOAEP11} {
+		for _, m := range methods {
+			if m.Algorithm != algorithm {
+				continue
+			}
+			if encrypter, ok := rsaoaep.Encrypter(m.Algorithm, m.DigestMethod, m.MGF, allowed); ok {
+				return encrypter, true
+			}
+		}
+	}
+	return xmlenc.RSA{}, false
+}
+
 // listedBlockCipher returns the first of identifierBlockCiphers that
 // methods lists and p allows, or nil.
 func (p *AlgorithmPolicy) listedBlockCipher(methods []EncryptionMethod) xmlenc.BlockCipher {
@@ -534,21 +566,35 @@ func (p *AlgorithmPolicy) listedBlockCipher(methods []EncryptionMethod) xmlenc.B
 }
 
 // encryptionMethods returns those of methods, which this package publishes
-// in metadata, that p allows.
+// in metadata, that p allows. If p limits the digests of RSA-OAEP, the XML
+// Encryption 1.1 form is listed once for each it allows.
 func (p *AlgorithmPolicy) encryptionMethods(methods []EncryptionMethod) []EncryptionMethod {
 	if p == nil {
 		return methods
 	}
-	return slices.DeleteFunc(methods, func(m EncryptionMethod) bool {
-		switch m.Algorithm {
-		case algorithmRSAOAEPMGF1P:
-			return p.CheckKeyTransport(m.Algorithm, xmlenc.SHA1.Algorithm()) != nil
-		case algorithmRSAOAEP11:
-			// Which digests it can be used with is not published.
-			return checkListed("", p.KeyTransports, m.Algorithm) != nil
+	var allowed []EncryptionMethod
+	for _, m := range methods {
+		switch {
+		case m.Algorithm == algorithmRSAOAEP11 && p.KeyTransportDigests != nil:
+			for _, digest := range []xmlenc.DigestMethod{xmlenc.SHA256, xmlenc.SHA384, xmlenc.SHA512, xmlenc.SHA1} {
+				if p.CheckKeyTransport(m.Algorithm, digest.Algorithm()) == nil {
+					m.DigestMethod, m.MGF = digest.Algorithm(), rsaoaep.MGF(digest.Algorithm())
+					allowed = append(allowed, m)
+				}
+			}
+		case m.Algorithm == algorithmRSAOAEP11:
+			if checkListed("", p.KeyTransports, m.Algorithm) == nil {
+				allowed = append(allowed, m)
+			}
+		case m.Algorithm == algorithmRSAOAEPMGF1P:
+			if p.CheckKeyTransport(m.Algorithm, xmlenc.SHA1.Algorithm()) == nil {
+				allowed = append(allowed, m)
+			}
+		case p.CheckBlockCipher(m.Algorithm) == nil:
+			allowed = append(allowed, m)
 		}
-		return p.CheckBlockCipher(m.Algorithm) != nil
-	})
+	}
+	return allowed
 }
 
 // decryptionKeys returns those of keys that p allows, or an error if it

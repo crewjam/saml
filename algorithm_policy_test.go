@@ -305,6 +305,8 @@ func TestAlgorithmPolicyMetadata(t *testing.T) {
 	_, methods, err := encryptionKey(sp.Metadata().SPSSODescriptors[0].KeyDescriptors)
 	assert.NilError(t, err)
 	assert.Check(t, is.DeepEqual(methods, []EncryptionMethod{
-		{Algorithm: xmlenc.AES256GCM.Algorithm()}, {Algorithm: algorithmRSAOAEP11},
+		{Algorithm: xmlenc.AES256GCM.Algorithm()},
+		{Algorithm: algorithmRSAOAEP11, DigestMethod: xmlenc.SHA384.Algorithm(), MGF: mgfSHA384},
+		{Algorithm: algorithmRSAOAEP11, DigestMethod: xmlenc.SHA512.Algorithm(), MGF: mgfSHA512},
 	}))
 }

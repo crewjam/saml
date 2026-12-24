@@ -481,13 +481,58 @@ type EncryptionMethod struct {
 	// KeySize is the optional xenc:KeySize child, which states the key size
 	// in bits for algorithms that allow more than one.
 	KeySize *int `xml:"http://www.w3.org/2001/04/xmlenc# KeySize,omitempty"`
+	// DigestMethod and MGF are the Algorithm of the optional ds:DigestMethod
+	// and xenc11:MGF children, or "". They state the digest algorithm and
+	// the mask generation function that RSA-OAEP key transport uses (XML
+	// Encryption 1.1 §5.5.2). An entity that supports several lists an
+	// EncryptionMethod for each.
+	DigestMethod string `xml:"-"`
+	MGF          string `xml:"-"`
+}
+
+// algorithmIdentifier is an element with only an Algorithm attribute.
+type algorithmIdentifier struct {
+	Algorithm string `xml:"Algorithm,attr"`
+}
+
+// UnmarshalXML implements xml.Unmarshaler. It reads only unqualified
+// attributes (see unqualifiedAttributes).
+func (a *algorithmIdentifier) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type Alias algorithmIdentifier
+	return d.DecodeElement((*Alias)(a), unqualifiedAttributes(start))
+}
+
+// MarshalXML implements xml.Marshaler.
+func (m EncryptionMethod) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
+	type Alias EncryptionMethod
+	aux := struct {
+		Alias
+		DigestMethod *algorithmIdentifier `xml:"http://www.w3.org/2000/09/xmldsig# DigestMethod"`
+		MGF          *algorithmIdentifier `xml:"http://www.w3.org/2009/xmlenc11# MGF"`
+	}{Alias: Alias(m)}
+	if m.DigestMethod != "" {
+		aux.DigestMethod = &algorithmIdentifier{m.DigestMethod}
+	}
+	if m.MGF != "" {
+		aux.MGF = &algorithmIdentifier{m.MGF}
+	}
+	return e.EncodeElement(aux, start)
 }
 
 // UnmarshalXML implements xml.Unmarshaler. It reads only unqualified
 // attributes (see unqualifiedAttributes).
 func (m *EncryptionMethod) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	type Alias EncryptionMethod
-	return d.DecodeElement((*Alias)(m), unqualifiedAttributes(start))
+	aux := struct {
+		*Alias
+		DigestMethod algorithmIdentifier `xml:"http://www.w3.org/2000/09/xmldsig# DigestMethod"`
+		MGF          algorithmIdentifier `xml:"http://www.w3.org/2009/xmlenc11# MGF"`
+	}{Alias: (*Alias)(m)}
+	if err := d.DecodeElement(&aux, unqualifiedAttributes(start)); err != nil {
+		return err
+	}
+	m.DigestMethod, m.MGF = aux.DigestMethod.Algorithm, aux.MGF.Algorithm
+	return nil
 }
 
 // AlgSupportNamespace is the namespace of the SAML V2.0 Metadata Profile for

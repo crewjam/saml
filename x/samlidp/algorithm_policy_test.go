@@ -56,6 +56,33 @@ func TestCNSA1Login(t *testing.T) {
 	}
 }
 
+// An IdP with the default policy can log a user in at an SP that follows
+// CNSA 1.0, from what the SP's metadata lists.
+func TestLoginAtCNSA1ServiceProvider(t *testing.T) {
+	keys(t)
+	key, err := rsa.GenerateKey(rand.Reader, 3072)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := selfSigned("large", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newPair(t, []samlidp.Option{samlidp.WithSigningKey(key, cert)},
+		[]samlsp.Option{samlsp.WithSigningKey(key, cert), samlsp.WithEncryptionKey(key, cert), samlsp.WithAlgorithmPolicy(saml.CNSA1AlgorithmPolicy())})
+	_, root, a, err := p.tryRespond(t, testSubject)
+	if err != nil {
+		t.Fatal(errors.Unwrap(err))
+	}
+	if a.NameID.Value != testSubject.NameID {
+		t.Errorf("NameID = %q", a.NameID)
+	}
+	digest := root.FindElement("./EncryptedAssertion//EncryptedKey/EncryptionMethod/DigestMethod")
+	if digest == nil || digest.SelectAttrValue("Algorithm", "") != xmlenc.SHA384.Algorithm() {
+		t.Error("the key of the assertion is not encrypted with SHA-384")
+	}
+}
+
 // RSA keys smaller than 2048 bits are refused by default.
 func TestDefaultAlgorithmPolicy(t *testing.T) {
 	keys(t)
