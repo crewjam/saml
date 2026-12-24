@@ -178,9 +178,10 @@ type IdentityProvider struct {
 	AssertionMaker          AssertionMaker
 
 	// SignatureMethod is the signature method of everything the IdP signs.
-	// If it is empty, it suits the key, the algorithms that the service
-	// provider's metadata says it supports, if it does, and
-	// AlgorithmPolicy (see AlgorithmPolicy.DefaultSignatureMethod).
+	// If it is empty, it is the one that suits the key best among those
+	// that AlgorithmPolicy allows and that the service provider's metadata
+	// says it supports, if it says so (see
+	// AlgorithmPolicy.DefaultSignatureMethod).
 	SignatureMethod string
 
 	ValidDuration        *time.Duration
@@ -325,11 +326,16 @@ type IdentityProvider struct {
 	// The service provider must support the algorithms chosen; those it
 	// supports are usually listed in its metadata.
 	//
-	// When nil, assertions are encrypted with RSA-OAEP-MGF1P using a SHA-1
-	// digest and the strongest block cipher that the service provider's
-	// metadata lists in the EncryptionMethods of its encryption key: AES-GCM
-	// (256, 128 then 192 bit keys) before AES-CBC. If it lists none of
-	// them, AES-128-CBC is used, for compatibility with existing service
+	// When nil, assertions are encrypted with the strongest algorithms that
+	// the service provider's metadata lists in the EncryptionMethods of its
+	// encryption key and that AlgorithmPolicy allows (see AlgorithmPolicy).
+	// The key is encrypted with XML Encryption 1.1 RSA-OAEP
+	// (http://www.w3.org/2009/xmlenc11#rsa-oaep) using SHA-256, SHA-384 or
+	// SHA-512, whichever comes first among those it lists. If it does not
+	// list that algorithm, RSA-OAEP-MGF1P with a SHA-1 digest is used, which
+	// every implementation supports. The block cipher is AES-GCM (256, 128
+	// then 192 bit keys) before AES-CBC. If it lists none of them,
+	// AES-128-CBC is used, for compatibility with existing service
 	// providers. CBC has no integrity protection; set AssertionEncrypter (or
 	// AssertionEncrypterFunc) to use AES-GCM with service providers that
 	// support it but do not say so.
@@ -516,11 +522,11 @@ type IdentityProvider struct {
 
 	// LogoutNameIDEncrypter, if set, encrypts the NameID of the
 	// LogoutRequests the IdP sends (see EncryptLogoutNameID). It is passed
-	// the service provider's *x509.Certificate as the key. When nil,
-	// RSA-OAEP-MGF1P with a SHA-1 digest is used with the strongest block
-	// cipher that the service provider's metadata lists in the
-	// EncryptionMethods of its encryption key: AES-GCM (256, 128 then 192
-	// bit keys) before AES-CBC, or AES-256-GCM if it lists none of them.
+	// the service provider's *x509.Certificate as the key. When nil, the
+	// algorithms are chosen as for AssertionEncrypter, from the
+	// EncryptionMethods that the service provider's metadata lists for its
+	// encryption key, except that the block cipher is AES-256-GCM if it
+	// lists none.
 	LogoutNameIDEncrypter xmlenc.Encrypter
 
 	// LogoutNameIDEncrypterFunc, if set and LogoutNameIDEncrypter is nil,
@@ -758,19 +764,10 @@ func (idp *IdentityProvider) Metadata() *EntityDescriptor {
 	// In order of preference: AES-GCM first, as for the SP metadata. The
 	// IdP decrypts all of them (see DecryptionKeys), AES-CBC only with
 	// AcceptCBCEncryptedID.
-	encryptionMethods := []EncryptionMethod{
-		{Algorithm: xmlenc.AES256GCM.Algorithm()},
-		{Algorithm: xmlenc.AES128GCM.Algorithm()},
-		{Algorithm: xmlenc.AES192GCM.Algorithm()},
-	}
+	blockCiphers := []string{xmlenc.AES256GCM.Algorithm(), xmlenc.AES128GCM.Algorithm(), xmlenc.AES192GCM.Algorithm()}
 	if idp.AcceptCBCEncryptedID {
-		encryptionMethods = append(encryptionMethods,
-			EncryptionMethod{Algorithm: "http://www.w3.org/2001/04/xmlenc#aes128-cbc"},
-			EncryptionMethod{Algorithm: "http://www.w3.org/2001/04/xmlenc#aes192-cbc"},
-			EncryptionMethod{Algorithm: "http://www.w3.org/2001/04/xmlenc#aes256-cbc"},
-		)
+		blockCiphers = append(blockCiphers, xmlenc.AES128CBC.Algorithm(), xmlenc.AES192CBC.Algorithm(), xmlenc.AES256CBC.Algorithm())
 	}
-	encryptionMethods = append(encryptionMethods, EncryptionMethod{Algorithm: "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"})
 
 	ed := &EntityDescriptor{
 		EntityID:      idp.entityID(),
@@ -801,7 +798,7 @@ func (idp *IdentityProvider) Metadata() *EntityDescriptor {
 										},
 									},
 								},
-								EncryptionMethods: idp.AlgorithmPolicy.encryptionMethods(encryptionMethods),
+								EncryptionMethods: idp.AlgorithmPolicy.encryptionMethods(blockCiphers...),
 							},
 						},
 					},
@@ -2186,27 +2183,17 @@ func (req *IdpAuthnRequest) assertionEncrypter(methods []EncryptionMethod) (xmle
 }
 
 // assertionEncrypter returns the Encrypter for an assertion: configured, if
-// it is set, and otherwise RSA-OAEP-MGF1P with a SHA-1 digest, which all
-// implementations support, and a block cipher chosen from methods, the
+// it is set, and otherwise the one that policy chooses from methods, the
 // EncryptionMethods the service provider's metadata lists for its
-// encryption key: the first of AES-256-GCM, AES-128-GCM, AES-192-GCM,
-// AES-256-CBC, AES-128-CBC and AES-192-CBC that it lists. A service
-// provider that lists none of them gets AES-128-CBC, as before, since
-// many service providers that do not list their algorithms cannot decrypt
+// encryption key (see AlgorithmPolicy.chooseEncrypter). A service provider
+// that lists no block cipher gets AES-128-CBC, as before, since many
+// service providers that do not list their algorithms cannot decrypt
 // AES-GCM.
-//
-// Algorithms policy does not allow are replaced with ones it does.
 func assertionEncrypter(configured xmlenc.Encrypter, methods []EncryptionMethod, policy *AlgorithmPolicy) xmlenc.Encrypter {
 	if configured != nil {
 		return configured
 	}
-	encrypter := xmlenc.OAEP()
-	encrypter.DigestMethod = &xmlenc.SHA1
-	encrypter.BlockCipher = xmlenc.AES128CBC
-	if blockCipher := policy.listedBlockCipher(methods); blockCipher != nil {
-		encrypter.BlockCipher = blockCipher
-	}
-	return policy.restrictEncrypter(encrypter)
+	return policy.chooseEncrypter(methods, xmlenc.AES128CBC)
 }
 
 // IdpAuthnRequestForm contans HTML form information to be submitted to the

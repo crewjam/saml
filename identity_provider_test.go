@@ -203,6 +203,7 @@ func TestIDPCanProduceMetadata(t *testing.T) {
 									{Algorithm: "http://www.w3.org/2009/xmlenc11#aes128-gcm"},
 									{Algorithm: "http://www.w3.org/2009/xmlenc11#aes192-gcm"},
 									{Algorithm: "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"},
+									{Algorithm: "http://www.w3.org/2009/xmlenc11#rsa-oaep"},
 								},
 							},
 						},

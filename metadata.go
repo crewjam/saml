@@ -475,19 +475,77 @@ func (m *KeyDescriptor) UnmarshalXML(d *xml.Decoder, start xml.StartElement) err
 	return d.DecodeElement((*Alias)(m), unqualifiedAttributes(start))
 }
 
-// EncryptionMethod represents the XMLSEC object of the same name
+// EncryptionMethod represents the md:EncryptionMethod element of a
+// KeyDescriptor: an algorithm that the entity supports for data encrypted
+// to the key, either a block cipher or a key transport algorithm.
+//
+// See https://docs.oasis-open.org/security/saml/Post2.0/sstc-saml-metadata-algsupport-v1.0-cs01.html §2.3
 type EncryptionMethod struct {
-	Algorithm string `xml:"Algorithm,attr"`
+	Algorithm string
 	// KeySize is the optional xenc:KeySize child, which states the key size
 	// in bits for algorithms that allow more than one.
-	KeySize *int `xml:"http://www.w3.org/2001/04/xmlenc# KeySize,omitempty"`
+	KeySize *int
+
+	// DigestAlgorithm is the Algorithm of the optional ds:DigestMethod
+	// child: the digest that the entity supports with an RSA-OAEP key
+	// transport algorithm. An entity that supports several lists the
+	// algorithm once for each.
+	DigestAlgorithm string
+
+	// MGFAlgorithm is the Algorithm of the optional xenc11:MGF child: the
+	// mask generation function that the entity supports with
+	// http://www.w3.org/2009/xmlenc11#rsa-oaep, such as
+	// http://www.w3.org/2009/xmlenc11#mgf1sha256.
+	MGFAlgorithm string
+}
+
+// encryptionMethodXML is how an EncryptionMethod is written.
+type encryptionMethodXML struct {
+	Algorithm    string          `xml:"Algorithm,attr"`
+	KeySize      *int            `xml:"http://www.w3.org/2001/04/xmlenc# KeySize,omitempty"`
+	DigestMethod *algorithmChild `xml:"http://www.w3.org/2000/09/xmldsig# DigestMethod,omitempty"`
+	MGF          *algorithmChild `xml:"http://www.w3.org/2009/xmlenc11# MGF,omitempty"`
+}
+
+// algorithmChild is an element that names an algorithm.
+type algorithmChild struct {
+	Algorithm string `xml:"Algorithm,attr"`
+}
+
+// UnmarshalXML implements xml.Unmarshaler. It reads only unqualified
+// attributes (see unqualifiedAttributes).
+func (c *algorithmChild) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type Alias algorithmChild
+	return d.DecodeElement((*Alias)(c), unqualifiedAttributes(start))
+}
+
+// MarshalXML implements xml.Marshaler.
+func (m EncryptionMethod) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
+	v := encryptionMethodXML{Algorithm: m.Algorithm, KeySize: m.KeySize}
+	if m.DigestAlgorithm != "" {
+		v.DigestMethod = &algorithmChild{m.DigestAlgorithm}
+	}
+	if m.MGFAlgorithm != "" {
+		v.MGF = &algorithmChild{m.MGFAlgorithm}
+	}
+	return e.EncodeElement(v, start)
 }
 
 // UnmarshalXML implements xml.Unmarshaler. It reads only unqualified
 // attributes (see unqualifiedAttributes).
 func (m *EncryptionMethod) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
-	type Alias EncryptionMethod
-	return d.DecodeElement((*Alias)(m), unqualifiedAttributes(start))
+	var v encryptionMethodXML
+	if err := d.DecodeElement(&v, unqualifiedAttributes(start)); err != nil {
+		return err
+	}
+	*m = EncryptionMethod{Algorithm: v.Algorithm, KeySize: v.KeySize}
+	if v.DigestMethod != nil {
+		m.DigestAlgorithm = v.DigestMethod.Algorithm
+	}
+	if v.MGF != nil {
+		m.MGFAlgorithm = v.MGF.Algorithm
+	}
+	return nil
 }
 
 // AlgSupportNamespace is the namespace of the SAML V2.0 Metadata Profile for

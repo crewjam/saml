@@ -56,6 +56,53 @@ func TestCNSA1Login(t *testing.T) {
 	}
 }
 
+// A service provider that follows CNSA 1.0 can log a user in with an
+// identity provider that has no policy of its own: the identity provider
+// reads what the service provider accepts from its metadata.
+func TestCNSA1ServiceProvider(t *testing.T) {
+	signKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signCert, err := selfSigned("sign", signKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encKey, err := rsa.GenerateKey(rand.Reader, 3072)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encCert, err := selfSigned("encrypt", encKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newPair(t,
+		[]samlidp.Option{samlidp.WithSigningKey(signKey, signCert)},
+		[]samlsp.Option{samlsp.WithSigningKey(signKey, signCert), samlsp.WithEncryptionKey(encKey, encCert),
+			samlsp.SignAuthnRequests, samlsp.WithAlgorithmPolicy(saml.CNSA1AlgorithmPolicy())})
+	if a, _ := p.login(t, nil, testSubject); a.NameID.Value != testSubject.NameID {
+		t.Errorf("NameID = %q", a.NameID)
+	}
+
+	_, root, _, err := p.tryRespond(t, testSubject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	method := root.FindElement("./EncryptedAssertion/EncryptedData//EncryptedKey/EncryptionMethod")
+	if method == nil {
+		t.Fatal("the assertion is not encrypted")
+	}
+	if got := method.SelectAttrValue("Algorithm", ""); got != rsaOAEP11 {
+		t.Errorf("key transport %s", got)
+	}
+	if got := method.FindElement("./DigestMethod").SelectAttrValue("Algorithm", ""); got != xmlenc.SHA384.Algorithm() {
+		t.Errorf("key transport digest %s", got)
+	}
+	if got := method.FindElement("./MGF").SelectAttrValue("Algorithm", ""); got != "http://www.w3.org/2009/xmlenc11#mgf1sha384" {
+		t.Errorf("mask generation function %s", got)
+	}
+}
+
 // RSA keys smaller than 2048 bits are refused by default.
 func TestDefaultAlgorithmPolicy(t *testing.T) {
 	keys(t)

@@ -46,7 +46,10 @@ func TestDefaultSignatureMethod(t *testing.T) {
 		{"P-384", nil, p384.Public(), nil, ec384},
 		{"P-521", nil, p521.Public(), nil, ec512},
 		{"no algorithms listed", nil, rsaKey, []*Extensions{nil, {}}, rsa256},
-		{"first listed for the key type", nil, rsaKey, []*Extensions{algorithmExtensions(nil, method(ec512), method("urn:x"), method(rsa512), method(rsa256))}, rsa512},
+		{"the preferred one, not the first listed", nil, rsaKey, []*Extensions{algorithmExtensions(nil, method(ec512), method("urn:x"), method(rsa512), method(rsa256))}, rsa256},
+		{"the digest that suits the curve", nil, p384.Public(), []*Extensions{algorithmExtensions(nil, method(ec256), method(ec384), method(ec512))}, ec384},
+		{"a longer digest before a shorter one", nil, p384.Public(), []*Extensions{algorithmExtensions(nil, method(ec256), method(ec512))}, ec512},
+		{"a shorter digest if it is all that is listed", nil, p521.Public(), []*Extensions{algorithmExtensions(nil, method(ec256), method(ec384))}, ec384},
 		{"SHA-1 is not chosen", nil, rsaKey, []*Extensions{algorithmExtensions(nil, method(rsa1), method(rsa384))}, rsa384},
 		{"only SHA-1", nil, rsaKey, []*Extensions{algorithmExtensions(nil, method(rsa1))}, rsa256},
 		{"key too small for the first", nil, rsaKey, []*Extensions{algorithmExtensions(nil, SigningMethod{Algorithm: rsa512, MinKeySize: 3072}, method(rsa384))}, rsa384},
@@ -57,8 +60,20 @@ func TestDefaultSignatureMethod(t *testing.T) {
 		{"entity is not combined with role", nil, rsaKey, []*Extensions{algorithmExtensions(sha512, method(ec512)), algorithmExtensions(nil, method(rsa512))}, rsa256},
 		{"entity", nil, rsaKey, []*Extensions{nil, algorithmExtensions(nil, method(rsa512))}, rsa512},
 		{"not allowed by the policy", &AlgorithmPolicy{SignatureMethods: []string{rsa384}}, rsaKey, []*Extensions{algorithmExtensions(nil, method(rsa512), method(rsa384))}, rsa384},
+		{"the policy and the list", &AlgorithmPolicy{SignatureMethods: []string{rsa384, rsa512}}, rsaKey, []*Extensions{algorithmExtensions(nil, method(rsa512), method(rsa256))}, rsa512},
+		{"nothing listed is allowed", &AlgorithmPolicy{SignatureMethods: []string{rsa384, rsa512}}, rsaKey, []*Extensions{algorithmExtensions(nil, method(rsa256))}, rsa384},
+		{"the policy allows only a shorter digest", &AlgorithmPolicy{SignatureMethods: []string{ec256}}, p384.Public(), nil, ec256},
+		{"the policy allows nothing", &AlgorithmPolicy{SignatureMethods: []string{}}, rsaKey, []*Extensions{algorithmExtensions(nil, method(rsa512))}, rsa256},
 	} {
-		assert.Check(t, is.Equal(tc.policy.DefaultSignatureMethod(tc.key, tc.supported...), tc.want), tc.name)
+		got := tc.policy.DefaultSignatureMethod(tc.key, tc.supported...)
+		assert.Check(t, is.Equal(got, tc.want), tc.name)
+		// A method that the policy does not allow is chosen only when it
+		// allows none, and then nothing is signed with it.
+		if err := tc.policy.CheckSigner(tc.key, got); err != nil {
+			for _, method := range []string{rsa256, rsa384, rsa512, ec256, ec384, ec512} {
+				assert.Check(t, tc.policy.CheckSigner(tc.key, method) != nil, "%s: %s is allowed", tc.name, method)
+			}
+		}
 	}
 }
 

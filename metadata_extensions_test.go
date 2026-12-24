@@ -27,6 +27,11 @@ const extensionsTestMetadata = `<md:EntityDescriptor xmlns:md="urn:oasis:names:t
       <md:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc">
         <xenc:KeySize>128</xenc:KeySize>
       </md:EncryptionMethod>
+      <md:EncryptionMethod Algorithm="http://www.w3.org/2009/xmlenc11#rsa-oaep">
+        <ds:DigestMethod xmlns:ds="http://www.w3.org/2000/09/xmldsig#" Algorithm="http://www.w3.org/2001/04/xmlenc#sha256" x:Algorithm="urn:x" xmlns:x="urn:example:x"/>
+        <xenc11:MGF xmlns:xenc11="http://www.w3.org/2009/xmlenc11#" Algorithm="http://www.w3.org/2009/xmlenc11#mgf1sha256"/>
+        <x:DigestMethod xmlns:x="urn:example:x" Algorithm="urn:x"/>
+      </md:EncryptionMethod>
     </md:KeyDescriptor>
     <md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://idp.example.com/sso"/>
   </md:IDPSSODescriptor>
@@ -78,10 +83,15 @@ func TestMetadataExtensions(t *testing.T) {
 	}))
 
 	assert.Assert(t, is.Len(idp.KeyDescriptors, 1))
-	assert.Assert(t, is.Len(idp.KeyDescriptors[0].EncryptionMethods, 1))
+	assert.Assert(t, is.Len(idp.KeyDescriptors[0].EncryptionMethods, 2))
 	keySize := idp.KeyDescriptors[0].EncryptionMethods[0].KeySize
 	assert.Assert(t, keySize != nil)
 	assert.Check(t, is.Equal(*keySize, 128))
+	assert.Check(t, is.DeepEqual(idp.KeyDescriptors[0].EncryptionMethods[1], EncryptionMethod{
+		Algorithm:       "http://www.w3.org/2009/xmlenc11#rsa-oaep",
+		DigestAlgorithm: "http://www.w3.org/2001/04/xmlenc#sha256",
+		MGFAlgorithm:    "http://www.w3.org/2009/xmlenc11#mgf1sha256",
+	}))
 
 	// Everything survives marshalling and parsing again.
 	buf, err := xml.Marshal(ed)

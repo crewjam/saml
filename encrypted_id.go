@@ -129,23 +129,15 @@ var identifierBlockCiphers = []xmlenc.BlockCipher{
 }
 
 // identifierEncrypter returns the Encrypter for an EncryptedID: configured,
-// if it is set, and otherwise RSA-OAEP-MGF1P (with a SHA-1 digest, which all
-// implementations support) and a block cipher chosen from methods, the
-// EncryptionMethods the recipient's metadata lists for its encryption key.
-// The block cipher is the first of identifierBlockCiphers that methods
-// lists, or AES-256-GCM if methods lists none of them. Algorithms policy
-// does not allow are replaced with ones it does.
+// if it is set, and otherwise the one that policy chooses from methods, the
+// EncryptionMethods the recipient's metadata lists for its encryption key
+// (see AlgorithmPolicy.chooseEncrypter). A recipient that lists no block
+// cipher gets AES-256-GCM.
 func identifierEncrypter(configured xmlenc.Encrypter, methods []EncryptionMethod, policy *AlgorithmPolicy) xmlenc.Encrypter {
 	if configured != nil {
 		return configured
 	}
-	encrypter := xmlenc.OAEP()
-	encrypter.DigestMethod = xmlenc.SHA1
-	encrypter.BlockCipher = xmlenc.AES256GCM
-	if blockCipher := policy.listedBlockCipher(methods); blockCipher != nil {
-		encrypter.BlockCipher = blockCipher
-	}
-	return policy.restrictEncrypter(encrypter)
+	return policy.chooseEncrypter(methods, xmlenc.AES256GCM)
 }
 
 // encryptionKey returns the certificate to encrypt to from the

@@ -37,6 +37,41 @@ const (
 // not enable algorithms this package does not support, nor turn off
 // RejectSHA1Signatures. What it refuses fails with
 // an error that matches ErrUnsupported.
+//
+// # How an algorithm is chosen
+//
+// The order of a list does not matter. When a signature method, a key
+// transport algorithm or a block cipher is not configured, it is chosen for
+// each peer in the same way:
+//
+//   - The candidates are the algorithms that the policy allows and that the
+//     peer's metadata lists: its alg:SigningMethod and alg:DigestMethod
+//     extensions, and the EncryptionMethods of its encryption key (SAML V2.0
+//     Metadata Profile for Algorithm Support). A peer that lists no
+//     algorithm of a kind says nothing about that kind.
+//   - Of the candidates, the one that this package prefers is used, not the
+//     one that the peer lists first: see DefaultSignatureMethod for
+//     signatures. To encrypt, XML Encryption 1.1 RSA-OAEP with SHA-256,
+//     SHA-384 or SHA-512 comes before RSA-OAEP-MGF1P, and AES-GCM before
+//     AES-CBC.
+//   - If there is no candidate, what the peer lists is set aside, and the
+//     algorithm is the default, or else the most preferred one, that the
+//     policy allows. The peer may refuse it.
+//   - Nothing is signed or encrypted with an algorithm that the policy does
+//     not allow, whether it was chosen or configured, as with
+//     SignatureMethod or AssertionEncrypter. If the policy allows none that
+//     can be used, the operation fails.
+//
+// The default for encryption is the one from before there were policies:
+// RSA-OAEP-MGF1P with SHA-1 and, for assertions, AES-128-CBC. So a peer whose
+// metadata lists nothing newer gets what it always did. Package
+// x/samlidp chooses in the same way but has stricter defaults, and refuses
+// to encrypt where this package falls back.
+//
+// Metadata lists only the encryption algorithms that the policy allows, with
+// the digests of key transport if KeyTransportDigests limits them, and with
+// PublishAlgorithms the signature algorithms too, so that a peer that reads
+// it chooses algorithms that are accepted.
 type AlgorithmPolicy struct {
 	// MinRSAKeySize is the smallest RSA key, in bits, to verify or make a
 	// signature with, or to encrypt to or decrypt with. XML Signature 1.1
@@ -75,6 +110,13 @@ type AlgorithmPolicy struct {
 	// http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p is always SHA-1.
 	// SHA-384 has two identifiers, xmlenc.SHA384.Algorithm() and
 	// http://www.w3.org/2001/04/xmlenc#sha384: listing either allows both.
+	//
+	// When it is set, the metadata lists each key transport algorithm once
+	// for each digest that is accepted, in a ds:DigestMethod and, for
+	// http://www.w3.org/2009/xmlenc11#rsa-oaep, an xenc11:MGF (see
+	// EncryptionMethod). A peer that does not read them may encrypt with
+	// another digest, such as SHA-1, and is then refused: configure the
+	// digest there.
 	KeyTransportDigests []string
 
 	// AllowExperimentalMLDSA lets signatures with ML-DSA (FIPS 204), a
@@ -143,7 +185,10 @@ func (p *AlgorithmPolicy) checkExperimental(signatureMethod string) error {
 // The policy does not by itself make an application compliant: it does not
 // cover TLS, or which implementation of the algorithms is used.
 //
-// Many identity providers sign with SHA-256, and are refused.
+// Many identity providers sign with SHA-256, and are refused. So are those
+// that encrypt the key of an assertion with RSA-OAEP-MGF1P or with a SHA-1
+// or SHA-256 digest, as many do unless they are configured otherwise or read
+// the digests that the metadata lists.
 func CNSA1AlgorithmPolicy() *AlgorithmPolicy {
 	digests := []string{xmlenc.SHA384.Algorithm(), xmlenc.SHA512.Algorithm()}
 	return &AlgorithmPolicy{
@@ -222,60 +267,96 @@ func (p *AlgorithmPolicy) CheckSigner(pub crypto.PublicKey, signatureMethod stri
 	return checkListed("digest method", p.DigestMethods, signatureMethodDigests[signatureMethod])
 }
 
+// best returns which of ranked, a kind of algorithm in this package's order
+// of preference, to use with a peer: the first that the policy allows and
+// the peer's metadata lists. If there is none, because the peer lists no
+// algorithm of the kind or none that can be used, it is fallback if the
+// policy allows it, and otherwise the first of ranked that the policy
+// allows. If the policy allows none it is fallback, which the caller's check
+// against the policy then refuses: best chooses, and does not enforce.
+func best[T any](ranked []T, fallback T, allowed, listed func(T) bool) T {
+	for _, candidate := range ranked {
+		if allowed(candidate) && listed(candidate) {
+			return candidate
+		}
+	}
+	if allowed(fallback) {
+		return fallback
+	}
+	for _, candidate := range ranked {
+		if allowed(candidate) {
+			return candidate
+		}
+	}
+	return fallback
+}
+
+// rankedSignatureMethods returns the signature methods for the key whose
+// public key is pub, in this package's order of preference: the one whose
+// digest suits the key (see defaultSignatureMethod), then those with a
+// longer digest, then those with a shorter one. SHA-1 is not among them.
+func rankedSignatureMethods(pub crypto.PublicKey) []string {
+	methods := []string{dsig.RSASHA256SignatureMethod, dsig.RSASHA384SignatureMethod, dsig.RSASHA512SignatureMethod}
+	if _, ok := pub.(*ecdsa.PublicKey); ok {
+		methods = []string{dsig.ECDSASHA256SignatureMethod, dsig.ECDSASHA384SignatureMethod, dsig.ECDSASHA512SignatureMethod}
+	}
+	i := slices.Index(methods, defaultSignatureMethod(pub))
+	ranked := slices.Clone(methods[i:])
+	for i--; i >= 0; i-- {
+		ranked = append(ranked, methods[i])
+	}
+	return ranked
+}
+
 // DefaultSignatureMethod returns the signature method to use with the key
 // whose public key is pub when none is configured. supported is the
 // Extensions of the metadata of the peer that will verify the signature:
 // that of its role, then that of its entity. Nil ones are ignored.
 //
-// It is the first signature method that the peer lists, in the first of
-// supported that lists any algorithm (Metadata Profile for Algorithm
-// Support §2.5), among those p allows. SHA-1 is not chosen. If there is
-// none, it is the method this package prefers for the key: SHA-256 for RSA
-// and P-256, SHA-384 for P-384 and SHA-512 for P-521; or, if p does not
-// allow that, the first with a longer digest that it allows. If p allows
-// none, it is the preferred one, which CheckSigner then refuses.
+// Of the methods that p allows and that the peer lists (Metadata Profile
+// for Algorithm Support §2.5), it is the one this package prefers for the
+// key: SHA-256 for RSA and P-256, SHA-384 for P-384 and SHA-512 for P-521,
+// then the methods with a longer digest, then those with a shorter one. The
+// order in which the peer lists them is not used. SHA-1 is never chosen.
+//
+// What the peer lists is the first of supported that lists any algorithm,
+// so that the role takes precedence over the entity. A peer that lists
+// nothing is taken to support everything. If the peer lists no method that
+// p allows, its list is ignored: the method is then one that p allows, and
+// the peer may refuse it.
+//
+// If p allows no method for the key, DefaultSignatureMethod returns the
+// preferred one, which CheckSigner refuses: nothing is signed with a
+// method that p does not allow.
 //
 // An ML-DSA key has only one method.
 func (p *AlgorithmPolicy) DefaultSignatureMethod(pub crypto.PublicKey, supported ...*Extensions) string {
 	if method := xmldsig.MLDSAMethod(pub); method != "" {
 		return method
 	}
-	preferred := defaultSignatureMethod(pub)
-	methods := []string{dsig.RSASHA256SignatureMethod, dsig.RSASHA384SignatureMethod, dsig.RSASHA512SignatureMethod}
-	if _, ok := pub.(*ecdsa.PublicKey); ok {
-		methods = []string{dsig.ECDSASHA256SignatureMethod, dsig.ECDSASHA384SignatureMethod, dsig.ECDSASHA512SignatureMethod}
-	}
-	usable := func(method string) bool { return p.CheckSigner(pub, method) == nil }
-
+	ranked := rankedSignatureMethods(pub)
+	allowed := func(method string) bool { return p.CheckSigner(pub, method) == nil }
+	listed := func(string) bool { return false }
 	for _, ext := range supported {
-		if ext == nil || len(ext.SigningMethods) == 0 && len(ext.DigestMethods) == 0 {
-			continue
+		if ext != nil && len(ext.SigningMethods)+len(ext.DigestMethods) > 0 {
+			listed = func(method string) bool { return ext.listsSignatureMethod(method, pub) }
+			break // Those of the role take precedence over those of the entity.
 		}
-		if len(ext.SigningMethods) == 0 {
-			// Only digests are listed: any signature method will do.
-			for _, digest := range ext.DigestMethods {
-				for _, method := range methods {
-					if signatureMethodDigests[method] == digest.Algorithm && usable(method) {
-						return method
-					}
-				}
-			}
-			break
-		}
-		for _, m := range ext.SigningMethods {
-			if slices.Contains(methods, m.Algorithm) && m.allowsKey(pub) && ext.listsDigestOf(m.Algorithm) && usable(m.Algorithm) {
-				return m.Algorithm
-			}
-		}
-		break // Those of the role take precedence over those of the entity.
 	}
+	return best(ranked, ranked[0], allowed, listed)
+}
 
-	for _, method := range methods[slices.Index(methods, preferred):] {
-		if usable(method) {
-			return method
-		}
+// listsSignatureMethod reports whether e, which lists signature methods or
+// digests, lists signatureMethod for the key whose public key is pub, and
+// its digest. If e lists only digests, any signature method with one of them
+// will do.
+func (e *Extensions) listsSignatureMethod(signatureMethod string, pub crypto.PublicKey) bool {
+	if !e.listsDigestOf(signatureMethod) {
+		return false
 	}
-	return preferred
+	return len(e.SigningMethods) == 0 || slices.ContainsFunc(e.SigningMethods, func(m SigningMethod) bool {
+		return m.Algorithm == signatureMethod && m.allowsKey(pub)
+	})
 }
 
 // publicKeySize returns the size of pub in bits, or 0 if it is not an RSA
@@ -304,9 +385,9 @@ func (e *Extensions) listsDigestOf(signatureMethod string) bool {
 }
 
 // DefaultSignatureMethod returns the signature method that suits Key when
-// none is configured: one that the metadata of the IDP says it supports, if
-// it says so, and that AlgorithmPolicy allows. See
-// AlgorithmPolicy.DefaultSignatureMethod. It returns "" if Key is nil or
+// none is configured: the one that suits it best among those that
+// AlgorithmPolicy allows and that the metadata of the IDP says it supports,
+// if it says so. See AlgorithmPolicy.DefaultSignatureMethod. It returns "" if Key is nil or
 // cannot make XML signatures.
 func (sp *ServiceProvider) DefaultSignatureMethod() string {
 	if signerutil.IsNil(sp.Key) {
@@ -510,63 +591,137 @@ func (p *AlgorithmPolicy) encrypt(encrypter xmlenc.Encrypter, cert *x509.Certifi
 	return encryptedData, nil
 }
 
-// restrictEncrypter returns encrypter, one that this package chose, with
-// algorithms p allows in place of any it does not: XML Encryption 1.1
-// RSA-OAEP with the first digest allowed, and the first block cipher
-// allowed. If p allows none, the algorithms are kept, and encrypt refuses
-// them.
-func (p *AlgorithmPolicy) restrictEncrypter(encrypter xmlenc.RSA) xmlenc.RSA {
-	if p == nil {
+// rankedKeyTransports returns the RSA key transports that this package
+// chooses from, in its order of preference: XML Encryption 1.1 RSA-OAEP,
+// whose mask generation function uses the digest too, with SHA-256, SHA-384
+// and SHA-512, and then RSA-OAEP-MGF1P, whose mask generation function is
+// always SHA-1, with the same digests and with SHA-1. RSA PKCS#1 v1.5 is not
+// among them. The BlockCipher of each is not set.
+func rankedKeyTransports() []xmlenc.RSA {
+	mgf1p := func(digest xmlenc.DigestMethod) xmlenc.RSA {
+		encrypter := xmlenc.OAEP()
+		encrypter.DigestMethod = digest
 		return encrypter
 	}
-	if p.CheckKeyTransport(encrypter.Algorithm(), encrypter.DigestMethod.Algorithm()) != nil {
-		for _, candidate := range []xmlenc.RSA{xmlenc.OAEP_SHA256(), xmlenc.OAEP_SHA384(), xmlenc.OAEP_SHA512()} {
-			if p.CheckKeyTransport(candidate.Algorithm(), candidate.DigestMethod.Algorithm()) == nil {
-				candidate.BlockCipher = encrypter.BlockCipher
-				encrypter = candidate
-				break
-			}
-		}
+	ranked := []xmlenc.RSA{
+		xmlenc.OAEP_SHA256(), xmlenc.OAEP_SHA384(), xmlenc.OAEP_SHA512(),
+		mgf1p(xmlenc.SHA256), mgf1p(xmlenc.SHA384), mgf1p(xmlenc.SHA512), mgf1p(xmlenc.SHA1),
 	}
-	if p.CheckBlockCipher(encrypter.BlockCipher.Algorithm()) != nil {
-		for _, blockCipher := range identifierBlockCiphers {
-			if p.CheckBlockCipher(blockCipher.Algorithm()) == nil {
-				encrypter.BlockCipher = blockCipher
-				break
-			}
-		}
+	for i := range ranked {
+		ranked[i].BlockCipher = nil
 	}
+	return ranked
+}
+
+// sameDigest reports whether a and b identify the same digest algorithm.
+// SHA-384 has two identifiers (see algorithmXMLEncSHA384).
+func sameDigest(a, b string) bool {
+	isSHA384 := func(s string) bool { return s == xmlenc.SHA384.Algorithm() || s == algorithmXMLEncSHA384 }
+	return a == b || isSHA384(a) && isSHA384(b)
+}
+
+// ListsKeyTransport reports whether m says that the entity supports the
+// RSA-OAEP key transport algorithm with digest, the identifier of a digest
+// algorithm, both as its digest and, if algorithm is
+// http://www.w3.org/2009/xmlenc11#rsa-oaep, in its mask generation function.
+//
+// An m that names no digest lists every digest with
+// http://www.w3.org/2009/xmlenc11#rsa-oaep. With
+// http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p it lists only SHA-1, the
+// digest that every implementation of that algorithm supports. An m that
+// names no mask generation function lists the one that uses digest.
+func (m EncryptionMethod) ListsKeyTransport(algorithm, digest string) bool {
+	if m.Algorithm != algorithm || algorithm != algorithmRSAOAEP11 && algorithm != algorithmRSAOAEPMGF1P {
+		return false
+	}
+	switch {
+	case m.DigestAlgorithm != "":
+		if !sameDigest(m.DigestAlgorithm, digest) {
+			return false
+		}
+	case algorithm == algorithmRSAOAEPMGF1P && digest != xmlenc.SHA1.Algorithm():
+		return false
+	}
+	if algorithm == algorithmRSAOAEP11 && m.MGFAlgorithm != "" {
+		return sameDigest(mgfDigests[m.MGFAlgorithm], digest)
+	}
+	return true
+}
+
+// chooseEncrypter returns the Encrypter for a peer whose metadata lists
+// methods for its encryption key, when none is configured.
+//
+// The key transport is the first of rankedKeyTransports that p allows and
+// methods lists (see EncryptionMethod.ListsKeyTransport), and the block
+// cipher is the first of identifierBlockCiphers that p allows and methods
+// lists. When methods lists none that can be used, or none at all, they are
+// RSA-OAEP-MGF1P with a SHA-1 digest, which every implementation supports,
+// and fallbackCipher, or, if p does not allow those, the first that it does
+// allow. If p allows none, they are kept, and encrypt refuses them.
+func (p *AlgorithmPolicy) chooseEncrypter(methods []EncryptionMethod, fallbackCipher xmlenc.BlockCipher) xmlenc.RSA {
+	keyTransports := rankedKeyTransports()
+	encrypter := best(keyTransports, keyTransports[len(keyTransports)-1],
+		func(e xmlenc.RSA) bool { return p.CheckKeyTransport(e.Algorithm(), e.DigestMethod.Algorithm()) == nil },
+		func(e xmlenc.RSA) bool {
+			return slices.ContainsFunc(methods, func(m EncryptionMethod) bool {
+				return m.ListsKeyTransport(e.Algorithm(), e.DigestMethod.Algorithm())
+			})
+		})
+	encrypter.BlockCipher = best(identifierBlockCiphers, fallbackCipher,
+		func(c xmlenc.BlockCipher) bool { return p.CheckBlockCipher(c.Algorithm()) == nil },
+		func(c xmlenc.BlockCipher) bool {
+			return slices.ContainsFunc(methods, func(m EncryptionMethod) bool { return m.Algorithm == c.Algorithm() })
+		})
 	return encrypter
 }
 
-// listedBlockCipher returns the first of identifierBlockCiphers that
-// methods lists and p allows, or nil.
-func (p *AlgorithmPolicy) listedBlockCipher(methods []EncryptionMethod) xmlenc.BlockCipher {
-	for _, blockCipher := range identifierBlockCiphers {
-		listed := slices.ContainsFunc(methods, func(m EncryptionMethod) bool { return m.Algorithm == blockCipher.Algorithm() })
-		if listed && p.CheckBlockCipher(blockCipher.Algorithm()) == nil {
-			return blockCipher
+// mgfAlgorithms maps the identifiers of digest algorithms to those of the
+// mask generation functions that use them: the reverse of mgfDigests.
+var mgfAlgorithms = func() map[string]string {
+	rv := make(map[string]string, len(mgfDigests))
+	for mgf, digest := range mgfDigests {
+		rv[digest] = mgf
+	}
+	return rv
+}()
+
+// encryptionMethods returns the EncryptionMethods to publish in metadata
+// for an RSA encryption key: those of blockCiphers, the identifiers of the
+// block ciphers that are accepted, in order of preference, that p allows,
+// and then the key transport algorithms that p allows.
+//
+// If p does not limit the digests of key transport, the key transport
+// algorithms are listed without one. If it does, they are listed once for
+// each digest that it allows, most preferred first (see
+// rankedKeyTransports), so that a peer that reads the metadata does not
+// choose a digest that would be refused.
+func (p *AlgorithmPolicy) encryptionMethods(blockCiphers ...string) []EncryptionMethod {
+	var methods []EncryptionMethod
+	for _, blockCipher := range blockCiphers {
+		if p.CheckBlockCipher(blockCipher) == nil {
+			methods = append(methods, EncryptionMethod{Algorithm: blockCipher})
 		}
 	}
-	return nil
-}
-
-// encryptionMethods returns those of methods, which this package publishes
-// in metadata, that p allows.
-func (p *AlgorithmPolicy) encryptionMethods(methods []EncryptionMethod) []EncryptionMethod {
-	if p == nil {
+	if p == nil || p.KeyTransportDigests == nil {
+		for _, algorithm := range []string{algorithmRSAOAEPMGF1P, algorithmRSAOAEP11} {
+			if p == nil || checkListed("", p.KeyTransports, algorithm) == nil {
+				methods = append(methods, EncryptionMethod{Algorithm: algorithm})
+			}
+		}
 		return methods
 	}
-	return slices.DeleteFunc(methods, func(m EncryptionMethod) bool {
-		switch m.Algorithm {
-		case algorithmRSAOAEPMGF1P:
-			return p.CheckKeyTransport(m.Algorithm, xmlenc.SHA1.Algorithm()) != nil
-		case algorithmRSAOAEP11:
-			// Which digests it can be used with is not published.
-			return checkListed("", p.KeyTransports, m.Algorithm) != nil
+	for _, keyTransport := range rankedKeyTransports() {
+		algorithm, digest := keyTransport.Algorithm(), keyTransport.DigestMethod.Algorithm()
+		if p.CheckKeyTransport(algorithm, digest) != nil {
+			continue
 		}
-		return p.CheckBlockCipher(m.Algorithm) != nil
-	})
+		method := EncryptionMethod{Algorithm: algorithm, DigestAlgorithm: digest}
+		if algorithm == algorithmRSAOAEP11 {
+			method.MGFAlgorithm = mgfAlgorithms[digest]
+		}
+		methods = append(methods, method)
+	}
+	return methods
 }
 
 // decryptionKeys returns those of keys that p allows, or an error if it

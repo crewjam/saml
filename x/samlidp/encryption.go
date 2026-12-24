@@ -3,6 +3,7 @@ package samlidp
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/crewjam/saml"
 	"github.com/crewjam/saml/xmlenc"
@@ -42,10 +43,13 @@ var EnableInsecureAESCBC Option = optionFunc(func(c *Config, _ *configOptions) {
 // By default the IdP encrypts the key of each encrypted assertion or NameID
 // with XML Encryption 1.1 RSA-OAEP using SHA-256 for both the digest and
 // MGF1, and refuses to encrypt to an SP whose metadata lists only key
-// transport algorithms that need SHA-1. An SP whose metadata lists no key
-// transport algorithm gets RSA-OAEP with SHA-256, even with this option:
-// one that cannot decrypt it needs its metadata to list rsa-oaep-mgf1p.
-// RSA PKCS#1 v1.5 key transport is never used.
+// transport algorithms that need SHA-1. If the SP's metadata names the
+// digests it supports with RSA-OAEP, in the ds:DigestMethod of an
+// EncryptionMethod, or WithAlgorithmPolicy limits them, the digest is the
+// first of SHA-256, SHA-384 and SHA-512 that both allow. An SP whose
+// metadata lists no key transport algorithm gets RSA-OAEP with SHA-256,
+// even with this option: one that cannot decrypt it needs its metadata to
+// list rsa-oaep-mgf1p. RSA PKCS#1 v1.5 key transport is never used.
 //
 // No attack is known on RSA-OAEP with SHA-1, whose security does not rest
 // on collision resistance, the property of SHA-1 that is broken. It is off
@@ -112,60 +116,94 @@ func (p encryptionPolicy) encrypterFunc(configured xmlenc.Encrypter, fn func([]s
 
 // choose returns the Encrypter for an SP whose metadata lists methods for
 // its encryption key, or an error if p allows none of the algorithms it
-// lists. Of those, it prefers the ones that algorithms allows too; package
-// saml refuses to encrypt with any other.
+// lists.
+//
+// The key transport is the first of these that algorithms allows and that
+// methods lists (see saml.EncryptionMethod.ListsKeyTransport), or the first
+// that algorithms allows if methods lists no key transport: XML Encryption
+// 1.1 RSA-OAEP with SHA-256, SHA-384 and SHA-512 and then, if p allows
+// SHA-1, RSA-OAEP-MGF1P with the same digests and with SHA-1. The block
+// cipher is chosen in the same way, from gcmBlockCiphers and then, if p
+// allows AES-CBC, cbcBlockCiphers.
+//
+// If methods lists algorithms that p allows, but none that algorithms
+// allows too, choose returns one of them, and package saml refuses to
+// encrypt with it.
 func (p encryptionPolicy) choose(methods []saml.EncryptionMethod, algorithms *saml.AlgorithmPolicy) (xmlenc.Encrypter, error) {
 	listed := make(map[string]bool, len(methods))
 	for _, m := range methods {
 		listed[m.Algorithm] = true
 	}
-
-	var enc xmlenc.RSA
-	switch {
-	case listed[algorithmRSAOAEP11] || !listed[algorithmRSAOAEPMGF1P] && !listed[algorithmRSA15]:
-		enc = xmlenc.OAEP_SHA256()
-		for _, candidate := range []xmlenc.RSA{xmlenc.OAEP_SHA256(), xmlenc.OAEP_SHA384(), xmlenc.OAEP_SHA512()} {
-			if algorithms.CheckKeyTransport(candidate.Algorithm(), candidate.DigestMethod.Algorithm()) == nil {
-				enc = candidate
-				break
+	lists := func(e xmlenc.RSA) bool {
+		for _, m := range methods {
+			if m.ListsKeyTransport(e.Algorithm(), e.DigestMethod.Algorithm()) {
+				return true
 			}
 		}
-	case listed[algorithmRSAOAEPMGF1P] && p.allowSHA1:
-		// MGF1 is SHA-1 anyway; a SHA-1 digest is what every
-		// implementation of rsa-oaep-mgf1p supports.
-		enc = xmlenc.OAEP()
-		enc.DigestMethod = xmlenc.SHA1
-	case listed[algorithmRSAOAEPMGF1P]:
+		return false
+	}
+	allows := func(e xmlenc.RSA) bool {
+		return algorithms.CheckKeyTransport(e.Algorithm(), e.DigestMethod.Algorithm()) == nil
+	}
+
+	keyTransports := []xmlenc.RSA{xmlenc.OAEP_SHA256(), xmlenc.OAEP_SHA384(), xmlenc.OAEP_SHA512()}
+	if p.allowSHA1 {
+		for _, digest := range []xmlenc.DigestMethod{xmlenc.SHA256, xmlenc.SHA384, xmlenc.SHA512, xmlenc.SHA1} {
+			e := xmlenc.OAEP()
+			e.DigestMethod = digest
+			keyTransports = append(keyTransports, e)
+		}
+	}
+	if !listed[algorithmRSAOAEP11] && !listed[algorithmRSAOAEPMGF1P] && !listed[algorithmRSA15] {
+		// No key transport is listed, so the SP gets RSA-OAEP with a SHA-2
+		// digest, whatever p allows.
+		lists = func(e xmlenc.RSA) bool { return e.Algorithm() == algorithmRSAOAEP11 }
+	}
+	enc, ok := first(keyTransports, lists, allows)
+	switch {
+	case ok:
+	case listed[algorithmRSAOAEP11]:
+		return nil, errors.New("samlidp: the service provider's metadata lists RSA-OAEP key transport (" + algorithmRSAOAEP11 + ") only with a digest or mask generation function that is not supported")
+	case listed[algorithmRSAOAEPMGF1P] && !p.allowSHA1:
 		return nil, errors.New("samlidp: the service provider's metadata lists RSA-OAEP key transport only with SHA-1 (" + algorithmRSAOAEPMGF1P + "), not " + algorithmRSAOAEP11 + "; see EnableInsecureRSAOAEPSHA1")
+	case listed[algorithmRSAOAEPMGF1P]:
+		return nil, errors.New("samlidp: the service provider's metadata lists RSA-OAEP key transport (" + algorithmRSAOAEPMGF1P + ") only with a digest that is not supported")
 	default:
 		return nil, errors.New("samlidp: the service provider's metadata lists only RSA PKCS#1 v1.5 key transport, which is insecure and never used")
 	}
 
-	enc.BlockCipher = nil
-	for _, bc := range gcmBlockCiphers {
-		if listed[bc.Algorithm()] && algorithms.CheckBlockCipher(bc.Algorithm()) == nil {
-			enc.BlockCipher = bc
-			break
-		}
+	listsCipher := func(bc xmlenc.BlockCipher) bool { return listed[bc.Algorithm()] }
+	allowsCipher := func(bc xmlenc.BlockCipher) bool { return algorithms.CheckBlockCipher(bc.Algorithm()) == nil }
+	blockCiphers := gcmBlockCiphers
+	if p.allowCBC {
+		blockCiphers = append(slices.Clone(gcmBlockCiphers), cbcBlockCiphers...)
 	}
-	if enc.BlockCipher == nil {
-		var cbc xmlenc.BlockCipher
-		for _, bc := range cbcBlockCiphers {
-			if listed[bc.Algorithm()] {
-				cbc = bc
-				break
-			}
-		}
-		switch {
-		case cbc == nil:
-			enc.BlockCipher = xmlenc.AES256GCM
-		case p.allowCBC:
-			enc.BlockCipher = cbc
-		default:
-			return nil, errors.New("samlidp: the service provider's metadata lists only AES-CBC block ciphers, which have no integrity protection; see EnableInsecureAESCBC")
-		}
+	if enc.BlockCipher, ok = first(blockCiphers, listsCipher, allowsCipher); ok {
+		return enc, nil
 	}
+	if _, ok := first(cbcBlockCiphers, listsCipher, allowsCipher); ok {
+		return nil, errors.New("samlidp: the service provider's metadata lists only AES-CBC block ciphers, which have no integrity protection; see EnableInsecureAESCBC")
+	}
+	// No block cipher is listed.
+	enc.BlockCipher, _ = first(gcmBlockCiphers, func(xmlenc.BlockCipher) bool { return true }, allowsCipher)
 	return enc, nil
+}
+
+// first returns the first of ranked that the SP lists and the algorithm
+// policy allows or, if it allows none of those, the first that the SP
+// lists, which package saml then refuses. ok is false if the SP lists none.
+func first[T any](ranked []T, lists, allows func(T) bool) (rv T, ok bool) {
+	for _, candidate := range ranked {
+		if lists(candidate) && allows(candidate) {
+			return candidate, true
+		}
+	}
+	for _, candidate := range ranked {
+		if lists(candidate) {
+			return candidate, true
+		}
+	}
+	return rv, false
 }
 
 // check returns an error if enc uses an algorithm p does not allow. It can
