@@ -11,6 +11,9 @@ import "time"
 // instead. UnmarshalText accepts both, reading a time with no zone as UTC,
 // and also accepts a numeric offset, converting the time to UTC; MarshalText
 // always writes UTC with "Z". TestConformanceDeviation_TimeZone pins this.
+//
+// UnmarshalText ignores leading and trailing XML whitespace, as the
+// xs:dateTime type's whiteSpace facet ("collapse") requires.
 type RelaxedTime time.Time
 
 const timeFormat = "2006-01-02T15:04:05.999Z07:00"
@@ -54,21 +57,22 @@ func (m *RelaxedTime) UnmarshalText(text []byte) error {
 		*m = RelaxedTime(time.Time{})
 		return nil
 	}
-	t, err1 := time.Parse(time.RFC3339, string(text))
+	value := trimXMLWhitespace(string(text))
+	t, err1 := time.Parse(time.RFC3339, value)
 	if err1 == nil {
 		t = t.Round(time.Millisecond)
 		*m = RelaxedTime(t)
 		return nil
 	}
 
-	t, err2 := time.Parse(time.RFC3339Nano, string(text))
+	t, err2 := time.Parse(time.RFC3339Nano, value)
 	if err2 == nil {
 		t = t.Round(time.Millisecond)
 		*m = RelaxedTime(t)
 		return nil
 	}
 
-	t, err2 = time.Parse("2006-01-02T15:04:05.999999999", string(text))
+	t, err2 = time.Parse("2006-01-02T15:04:05.999999999", value)
 	if err2 == nil {
 		t = t.Round(time.Millisecond)
 		*m = RelaxedTime(t)
