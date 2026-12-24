@@ -8,9 +8,12 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"math/big"
+	"net/http"
 	"testing"
 	"time"
 
+	"github.com/beevik/etree"
+	dsig "github.com/russellhaering/goxmldsig"
 	"gotest.tools/v3/assert"
 	is "gotest.tools/v3/assert/cmp"
 
@@ -63,12 +66,13 @@ func TestDefaultEncrypterKeyTransport(t *testing.T) {
 		name              string
 		methods           []EncryptionMethod
 		policy            *AlgorithmPolicy
-		algorithm, digest string
+		algorithm, digest string // Refused if empty.
 	}{
 		{"none listed", nil, nil, old, sha1},
 		{"only a block cipher listed", []EncryptionMethod{{Algorithm: xmlenc.AES256GCM.Algorithm()}}, nil, old, sha1},
 		{"mgf1p", []EncryptionMethod{mgf1p("", "")}, nil, old, sha1},
-		{"mgf1p after rsa-oaep", []EncryptionMethod{oaep("", ""), mgf1p("", "")}, nil, old, sha1},
+		{"mgf1p first", []EncryptionMethod{mgf1p("", ""), oaep("", "")}, nil, old, sha1},
+		{"mgf1p last", []EncryptionMethod{oaep("", ""), mgf1p("", "")}, nil, new11, sha256},
 		{"mgf1p with a digest", []EncryptionMethod{mgf1p(sha256, "")}, nil, old, sha256},
 		{"mgf1p with its only MGF", []EncryptionMethod{mgf1p(sha512, mgfSHA1)}, nil, old, sha512},
 		{"mgf1p with another MGF", []EncryptionMethod{mgf1p("", mgfSHA256), oaep("", "")}, nil, new11, sha256},
@@ -80,20 +84,28 @@ func TestDefaultEncrypterKeyTransport(t *testing.T) {
 		{"the first listed", []EncryptionMethod{oaep(sha512, mgfSHA512), oaep(sha256, mgfSHA256)}, nil, new11, sha512},
 		{"different digests are skipped", []EncryptionMethod{oaep(sha256, mgfSHA1), oaep(sha384, "")}, nil, new11, sha384},
 		{"unknown digests are skipped", []EncryptionMethod{oaep("urn:x", ""), oaep("", "urn:x"), oaep(sha512, "")}, nil, new11, sha512},
-		{"nothing usable is listed", []EncryptionMethod{{Algorithm: algorithmRSA15}, oaep("urn:x", "")}, nil, old, sha1},
+		{"nothing usable is listed", []EncryptionMethod{{Algorithm: algorithmRSA15}, oaep("urn:x", "")}, nil, "", ""},
 
 		{"the policy limits rsa-oaep", []EncryptionMethod{mgf1p("", ""), oaep("", "")}, digests(sha512, sha384), new11, sha384},
 		{"the policy skips the first", []EncryptionMethod{oaep(sha256, mgfSHA256), oaep(sha512, mgfSHA512)}, digests(sha384, sha512), new11, sha512},
 		{"the policy skips MGF1 with SHA-1", []EncryptionMethod{mgf1p(sha256, ""), oaep(sha256, "")}, digests(sha256), new11, sha256},
 		{"the policy limits key transports", []EncryptionMethod{mgf1p("", ""), oaep("", "")}, &AlgorithmPolicy{KeyTransports: []string{new11}}, new11, sha256},
-		// Metadata never overrides the policy, even if nothing is left.
-		{"only what the policy refuses", []EncryptionMethod{mgf1p("", ""), oaep(sha256, mgfSHA256)}, digests(sha384), new11, sha384},
+		// Neither the policy nor the metadata is ignored if nothing is left.
+		{"only what the policy refuses", []EncryptionMethod{mgf1p("", ""), oaep(sha256, mgfSHA256)}, digests(sha384), "", ""},
+		{"none listed, policy", nil, digests(sha384), new11, sha384},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for name, choose := range map[string]func(xmlenc.Encrypter, []EncryptionMethod, *AlgorithmPolicy) xmlenc.Encrypter{
+			for name, choose := range map[string]func(xmlenc.Encrypter, []EncryptionMethod, *AlgorithmPolicy) (xmlenc.Encrypter, error){
 				"assertion": assertionEncrypter, "identifier": identifierEncrypter,
 			} {
-				enc, ok := choose(nil, tc.methods, tc.policy).(xmlenc.RSA)
+				chosen, err := choose(nil, tc.methods, tc.policy)
+				if tc.algorithm == "" {
+					assert.Check(t, is.ErrorIs(err, ErrUnsupported), name)
+					assert.Check(t, is.ErrorContains(err, tc.methods[0].Algorithm), name)
+					continue
+				}
+				assert.NilError(t, err, name)
+				enc, ok := chosen.(xmlenc.RSA)
 				assert.Assert(t, ok)
 				assert.Check(t, is.Equal(enc.Algorithm(), tc.algorithm), name)
 				assert.Check(t, is.Equal(enc.DigestMethod.Algorithm(), tc.digest), name)
@@ -119,21 +131,119 @@ func TestAlgorithmPolicyPublishesKeyTransportDigests(t *testing.T) {
 	assert.Check(t, is.Len(list(&AlgorithmPolicy{KeyTransportDigests: []string{}}), 0))
 }
 
-// A service provider chooses from the IdP's metadata in the same way.
-func TestIDPEncryptionRecipientKeyTransport(t *testing.T) {
-	_, cert := rsaTestKey(t)
-	sp := &ServiceProvider{IDPMetadata: &EntityDescriptor{IDPSSODescriptors: []IDPSSODescriptor{{}}}}
-	sp.IDPMetadata.IDPSSODescriptors[0].KeyDescriptors = []KeyDescriptor{{
-		Use:               "encryption",
-		KeyInfo:           KeyInfo{X509Data: X509Data{X509Certificates: []X509Certificate{{Data: base64.StdEncoding.EncodeToString(cert.Raw)}}}},
-		EncryptionMethods: []EncryptionMethod{{Algorithm: algorithmRSAOAEP11, DigestMethod: xmlenc.SHA384.Algorithm()}},
-	}}
-	chosen, _, err := sp.idpEncryptionRecipient()
-	assert.NilError(t, err)
-	enc, ok := chosen.(xmlenc.RSA)
-	assert.Assert(t, ok)
-	assert.Check(t, is.Equal(enc.Algorithm(), algorithmRSAOAEP11))
-	assert.Check(t, is.Equal(enc.DigestMethod.Algorithm(), xmlenc.SHA384.Algorithm()))
+// The NameID of a LogoutRequest is encrypted with what the recipient's
+// metadata lists, in both directions, and the recipient decrypts it. If that
+// cannot be done, no request is made, and other participants still get theirs.
+func TestLogoutNameIDKeyTransport(t *testing.T) {
+	const old, new11 = algorithmRSAOAEPMGF1P, algorithmRSAOAEP11
+	sha1, sha256, sha384, sha512 := xmlenc.SHA1.Algorithm(), xmlenc.SHA256.Algorithm(), xmlenc.SHA384.Algorithm(), xmlenc.SHA512.Algorithm()
+	idpKey, idpCert := largeKey(t)
+	spKey, spCert := largeKey(t)
+	cnsa := CNSA1AlgorithmPolicy()
+	for _, tc := range []struct {
+		name             string
+		sender, receiver *AlgorithmPolicy
+		methods          []EncryptionMethod // As published if nil.
+		algorithm        string             // Refused if empty.
+		digest, mgf      string
+	}{
+		{"defaults", nil, nil, nil, old, sha1, ""},
+		{"CNSA1 sender", cnsa, nil, nil, new11, sha384, mgfSHA384},
+		{"CNSA1 receiver", nil, cnsa, nil, new11, sha384, mgfSHA384},
+		{"CNSA1 both", cnsa, cnsa, nil, new11, sha384, mgfSHA384},
+		{"CNSA1 with SHA-512", cnsa, cnsa, []EncryptionMethod{{Algorithm: new11, DigestMethod: sha512, MGF: mgfSHA512}}, new11, sha512, mgfSHA512},
+		{"CNSA1, none listed", cnsa, cnsa, []EncryptionMethod{}, new11, sha384, mgfSHA384},
+		{"rsa-oaep with SHA-256", nil, nil, []EncryptionMethod{{Algorithm: new11, DigestMethod: sha256}}, new11, sha256, mgfSHA256},
+		{"mgf1p with SHA-256", nil, nil, []EncryptionMethod{{Algorithm: old, DigestMethod: sha256}}, old, sha256, ""},
+
+		{"CNSA1, only mgf1p", cnsa, nil, []EncryptionMethod{{Algorithm: old}}, "", "", ""},
+		{"CNSA1, only SHA-256", cnsa, nil, []EncryptionMethod{{Algorithm: new11, DigestMethod: sha256, MGF: mgfSHA256}}, "", "", ""},
+		{"CNSA1, only AES-128-GCM", cnsa, nil, []EncryptionMethod{{Algorithm: new11}, {Algorithm: xmlenc.AES128GCM.Algorithm()}}, "", "", ""},
+		{"different hashes", nil, nil, []EncryptionMethod{{Algorithm: new11, DigestMethod: sha512, MGF: mgfSHA1}}, "", "", ""},
+	} {
+		list := func(keyDescriptors []KeyDescriptor) {
+			for i := range keyDescriptors {
+				if tc.methods != nil && keyDescriptors[i].Use == "encryption" {
+					keyDescriptors[i].EncryptionMethods = tc.methods
+				}
+			}
+		}
+		check := func(t *testing.T, encryptedID *etree.Element) {
+			t.Helper()
+			assert.Assert(t, encryptedID != nil)
+			method := encryptedID.FindElement(".//EncryptedKey/EncryptionMethod")
+			assert.Assert(t, method != nil)
+			parameter := func(name string) string {
+				if el := method.FindElement("./" + name); el != nil {
+					return el.SelectAttrValue("Algorithm", "")
+				}
+				return ""
+			}
+			assert.Check(t, is.Equal(method.SelectAttrValue("Algorithm", ""), tc.algorithm))
+			assert.Check(t, is.Equal(parameter("DigestMethod"), tc.digest))
+			assert.Check(t, is.Equal(parameter("MGF"), tc.mgf))
+			assert.Check(t, is.Equal(blockCipherOf(t, encryptedID), xmlenc.AES256GCM.Algorithm()))
+		}
+
+		t.Run("SP to IdP/"+tc.name, func(t *testing.T) {
+			test := newSLOTest(t)
+			test.IDP.Key, test.IDP.Certificate, test.IDP.SignatureMethod = idpKey, idpCert, dsig.RSASHA384SignatureMethod
+			test.SP.Key, test.SP.Certificate, test.SP.SignatureMethod = spKey, spCert, dsig.RSASHA384SignatureMethod
+			test.SP.AlgorithmPolicy, test.IDP.AlgorithmPolicy = tc.sender, tc.receiver
+			test.SP.EncryptLogoutNameID = true
+			test.SP.IDPMetadata = test.IDP.Metadata()
+			list(test.SP.IDPMetadata.IDPSSODescriptors[0].KeyDescriptors)
+
+			req, err := test.SP.MakeLogoutRequest(test.IDP.LogoutURL.String(), sloTestNameID, WithSessionIndex(sloTestSessionIndex))
+			if tc.algorithm == "" {
+				assert.Check(t, is.ErrorIs(err, ErrUnsupported))
+				assert.Check(t, req == nil)
+				return
+			}
+			assert.NilError(t, err)
+			check(t, req.EncryptedID)
+			resp, err := test.SP.ParseLogoutResponse(spRequestForResponse(t, test.serve(test.postRequest(t, req))), []string{req.ID})
+			assert.NilError(t, err)
+			assert.Check(t, is.Equal(StatusSuccess, resp.Status.StatusCode.Value))
+			assert.Check(t, is.Len(test.sessions.invalidated, 1))
+		})
+
+		t.Run("IdP to SP/"+tc.name, func(t *testing.T) {
+			pt := newPropagationTest(t)
+			pt.idp.Key, pt.idp.Certificate, pt.idp.SignatureMethod = idpKey, idpCert, dsig.RSASHA384SignatureMethod
+			pt.idp.AlgorithmPolicy, pt.idp.EncryptLogoutNameID = tc.sender, true
+			for _, sp := range pt.sps {
+				sp.Key, sp.Certificate, sp.SignatureMethod = spKey, spCert, dsig.RSASHA384SignatureMethod
+				sp.IDPMetadata = pt.idp.Metadata()
+			}
+			sp := pt.sps[0]
+			sp.AlgorithmPolicy = tc.receiver
+			pt.login(t, pt.sps...)
+			provider := pt.idp.ServiceProviderProvider
+			pt.idp.ServiceProviderProvider = &mockServiceProviderProvider{
+				GetServiceProviderFunc: func(r *http.Request, id string) (*EntityDescriptor, error) {
+					metadata, err := provider.GetServiceProvider(r, id)
+					if err == nil && id == sp.MetadataURL.String() {
+						list(metadata.SPSSODescriptors[0].KeyDescriptors)
+					}
+					return metadata, err
+				},
+			}
+
+			pt.run(t, pt.startLogout(propagationReturnURL))
+			for _, other := range pt.sps[1:] {
+				assert.Check(t, is.Len(pt.received[other.MetadataURL.String()], 1))
+			}
+			reqs := pt.received[sp.MetadataURL.String()]
+			if tc.algorithm == "" {
+				assert.Check(t, is.Len(reqs, 0))
+				return
+			}
+			assert.Assert(t, is.Len(reqs, 1))
+			check(t, reqs[0].EncryptedID)
+			assert.Check(t, is.Equal("alice@example.com", reqs[0].NameID.Value))
+		})
+	}
 }
 
 // largeKey returns an RSA key that CNSA1AlgorithmPolicy allows, and its

@@ -132,9 +132,9 @@ var identifierBlockCiphers = []xmlenc.BlockCipher{
 // if it is set, and otherwise one chosen from methods, the EncryptionMethods
 // the recipient's metadata lists for its encryption key, with AES-256-GCM if
 // methods lists no block cipher (see defaultEncrypter).
-func identifierEncrypter(configured xmlenc.Encrypter, methods []EncryptionMethod, policy *AlgorithmPolicy) xmlenc.Encrypter {
+func identifierEncrypter(configured xmlenc.Encrypter, methods []EncryptionMethod, policy *AlgorithmPolicy) (xmlenc.Encrypter, error) {
 	if configured != nil {
-		return configured
+		return configured, nil
 	}
 	return policy.defaultEncrypter(methods, xmlenc.AES256GCM)
 }

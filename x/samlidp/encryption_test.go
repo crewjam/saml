@@ -16,6 +16,7 @@ const (
 	rsaOAEPMGF1P = "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"
 	rsaOAEP11    = "http://www.w3.org/2009/xmlenc11#rsa-oaep"
 	rsa15        = "http://www.w3.org/2001/04/xmlenc#rsa-1_5"
+	tripleDES    = "http://www.w3.org/2001/04/xmlenc#tripledes-cbc"
 )
 
 // encryptTo makes a Response for an SP whose metadata lists methods for its
@@ -148,6 +149,9 @@ func TestEncryptionPolicyParameters(t *testing.T) {
 		{"policy, none listed needs SHA-1", nil, []samlidp.Option{samlidp.EnableInsecureRSAOAEPSHA1, policy(saml.AlgorithmPolicy{KeyTransportDigests: []string{sha1}})}, "", "", ""},
 
 		{"policy, no block cipher in common", []saml.EncryptionMethod{bc(gcm128)}, []samlidp.Option{policy(saml.AlgorithmPolicy{BlockCiphers: []string{gcm256}})}, "", "", ""},
+		{"policy, no block cipher listed", nil, []samlidp.Option{policy(saml.AlgorithmPolicy{BlockCiphers: []string{cbc128, gcm128}})}, rsaOAEP11, sha256, gcm128},
+		{"policy, no block cipher listed, only CBC allowed", nil, []samlidp.Option{samlidp.EnableInsecureAESCBC, policy(saml.AlgorithmPolicy{BlockCiphers: []string{cbc128}})}, "", "", ""},
+		{"only 3DES", []saml.EncryptionMethod{bc(tripleDES)}, []samlidp.Option{samlidp.EnableInsecureAESCBC}, "", "", ""},
 		{"policy skips a CBC cipher", []saml.EncryptionMethod{bc(cbc256), bc(cbc128)}, []samlidp.Option{samlidp.EnableInsecureAESCBC, policy(saml.AlgorithmPolicy{BlockCiphers: []string{cbc128}})}, rsaOAEP11, sha256, cbc128},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,7 +161,7 @@ func TestEncryptionPolicyParameters(t *testing.T) {
 					t.Fatalf("got %v, want ErrUnsupported", err)
 				}
 				needsSHA1 := tc.name == "only SHA-1" || tc.name == "mgf1p is not a fallback"
-				if got := strings.Contains(err.Error(), "EnableInsecureRSAOAEPSHA1"); got != needsSHA1 && tc.opts == nil {
+				if got := strings.Contains(err.Error(), "EnableInsecureRSAOAEPSHA1"); got != needsSHA1 {
 					t.Errorf("the error names the option = %v, want %v: %v", got, needsSHA1, err)
 				}
 				return

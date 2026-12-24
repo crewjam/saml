@@ -625,7 +625,7 @@ func (idp *IdentityProvider) encryptLogoutIdentifier(nameID *NameID, metadata *E
 		if idp.LogoutNameIDEncrypter == nil && idp.LogoutNameIDEncrypterFunc != nil {
 			return idp.LogoutNameIDEncrypterFunc(slices.Clone(methods))
 		}
-		return identifierEncrypter(idp.LogoutNameIDEncrypter, methods, idp.AlgorithmPolicy), nil
+		return identifierEncrypter(idp.LogoutNameIDEncrypter, methods, idp.AlgorithmPolicy)
 	})
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil

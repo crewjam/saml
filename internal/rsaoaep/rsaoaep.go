@@ -14,6 +14,18 @@ const (
 	OAEP11 = "http://www.w3.org/2009/xmlenc11#rsa-oaep"
 )
 
+// RSA15 is the identifier of RSA PKCS#1 v1.5 key transport, which is not
+// chosen.
+const RSA15 = "http://www.w3.org/2001/04/xmlenc#rsa-1_5"
+
+// IsKeyTransport reports whether algorithm is known to be one for the
+// transport of a key to an RSA key. Metadata that lists any of them says
+// which are supported; metadata that lists none says nothing about it
+// (Metadata Profile for Algorithm Support §2.5).
+func IsKeyTransport(algorithm string) bool {
+	return algorithm == MGF1P || algorithm == OAEP11 || algorithm == RSA15
+}
+
 // MGFDigests maps the identifiers of mask generation functions to those of
 // the digest algorithms they use.
 var MGFDigests = map[string]string{
@@ -37,9 +49,10 @@ func MGF(digest string) string {
 // Encrypter returns an Encrypter for an EncryptionMethod with this
 // algorithm, digest method and mask generation function, and reports whether
 // there is one that allowed permits. digest and mgf are "" if they are not
-// stated, which says nothing about what is supported (Metadata Profile for
-// Algorithm Support §2.5). It then uses the first digest allowed: SHA-1 for
-// MGF1P, which all implementations support, and SHA-256 for OAEP11.
+// stated. The specifications do not say what that means in metadata, and
+// this takes it as no limit, since the encrypted message states what it
+// uses. It then uses the first digest allowed: SHA-1 for MGF1P, which all
+// implementations support, and SHA-256 for OAEP11.
 //
 // With OAEP11, it uses one digest for both purposes, as package xmlenc
 // does, so there is no Encrypter if the two stated differ.
