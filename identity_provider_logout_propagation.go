@@ -776,6 +776,13 @@ func (idp *IdentityProvider) finishLogout(w http.ResponseWriter, r *http.Request
 			SLOEndpoint: &endpoint,
 			Now:         idp.now(),
 		}
+		// The response is signed as the metadata of the service provider asks.
+		// Without the metadata, it is still answered, with the defaults.
+		metadata, err := idp.participantMetadata(r, SessionParticipant{ServiceProviderID: in.ServiceProviderID})
+		if err != nil {
+			idp.logf("signing logout response to %s with the defaults: cannot get its metadata: %s", in.ServiceProviderID, err)
+		}
+		req.ServiceProviderMetadata = metadata
 		if err := req.WriteLogoutResponse(w, makeLogoutResponseWithStatus(req, state.partial())); err != nil {
 			idp.logf("failed to write logout response to %s: %s", in.ServiceProviderID, err)
 			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
