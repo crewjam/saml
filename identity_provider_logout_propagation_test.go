@@ -1,6 +1,7 @@
 package saml
 
 import (
+	"crypto/elliptic"
 	"crypto/rsa"
 	"encoding/base64"
 	"errors"
@@ -397,6 +398,79 @@ func TestSPInitiatedLogoutPropagation(t *testing.T) {
 				assert.Check(t, is.Equal(StatusPartialLogout, resp.Status.StatusCode.StatusCode.Value))
 			} else {
 				assert.Check(t, is.Nil(resp.Status.StatusCode.StatusCode))
+			}
+		})
+	}
+}
+
+// The LogoutResponse sent after the other participants have been contacted is
+// signed for the service provider it is sent to, as it is when there are no
+// other participants.
+func TestPropagatedLogoutResponseIsSignedForItsServiceProvider(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		others bool // whether the session has other participants
+		gone   bool // whether the metadata is no longer available at the end
+		want   bool // whether the choices for the service provider apply
+	}{
+		{"only participant", false, false, true},
+		{"other participants", true, false, true},
+		{"other participants, metadata gone", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, ecdsaKey := range []bool{false, true} {
+				pt := newPropagationTest(t)
+				initiator := pt.sps[1] // HTTP-POST, so the response has an enveloped signature
+				initiatorID := initiator.MetadataURL.String()
+				pt.idp.SignatureMethod = ""
+				if ecdsaKey {
+					pt.idp.Key = nil
+					pt.idp.Signer, pt.idp.Certificate = ecdsaTestKey(t, elliptic.P256())
+				}
+				for _, sp := range pt.sps {
+					sp.IDPMetadata = pt.idp.Metadata()
+				}
+				pt.idp.ECDSASignatureEncodingFor = func(sp *EntityDescriptor) ECDSASignatureEncoding {
+					if sp.EntityID == initiatorID {
+						return ECDSASignatureXMLDSig
+					}
+					return ECDSASignatureDefault
+				}
+				gone := false
+				pt.idp.ServiceProviderProvider = &mockServiceProviderProvider{
+					GetServiceProviderFunc: func(_ *http.Request, id string) (*EntityDescriptor, error) {
+						if id == initiatorID && gone {
+							return nil, os.ErrNotExist
+						}
+						metadata := pt.sp(id).Metadata()
+						if id == initiatorID && !ecdsaKey {
+							metadata.SPSSODescriptors[0].Extensions = algorithmExtensions(nil, SigningMethod{Algorithm: dsig.RSASHA512SignatureMethod})
+						}
+						return metadata, nil
+					},
+				}
+				pt.login(t, initiator)
+				if tc.others {
+					pt.login(t, pt.sps[0], pt.sps[2])
+				}
+
+				logoutRequest, err := initiator.MakeLogoutRequest(pt.idp.LogoutURL.String(), "alice@example.com")
+				assert.NilError(t, err)
+				action, fields := formFields(t, logoutRequest.Post(""))
+				w := pt.serveIDP(simpleSignPost(t, action, fields))
+				gone = tc.gone
+				r := next(t, pt.run(t, w))
+				assert.Check(t, is.Equal(initiator.SloURL.Host, r.URL.Host))
+				doc := etree.NewDocument()
+				assert.NilError(t, doc.ReadFromBytes(mustBase64Decode(t, r.PostFormValue("SAMLResponse"))))
+				if ecdsaKey {
+					assert.Check(t, is.Equal(len(signatureValue(t, doc.Root())) == 64, tc.want), "r||s")
+				} else {
+					method := doc.FindElement("./LogoutResponse/Signature/SignedInfo/SignatureMethod").SelectAttrValue("Algorithm", "")
+					assert.Check(t, is.Equal(method == dsig.RSASHA512SignatureMethod, tc.want), method)
+				}
+				_, err = initiator.ParseLogoutResponse(r, []string{logoutRequest.ID})
+				assert.Check(t, err)
 			}
 		})
 	}
